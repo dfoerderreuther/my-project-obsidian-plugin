@@ -63,8 +63,13 @@ export class ProjectPanelView extends ItemView {
     const file = this.app.workspace.getActiveFile();
     if (!file) return; // no active file — keep current panel (e.g. terminal tab)
 
-    const projectFile = findFor(file.parent instanceof TFolder ? file.parent : null);
-    if (!projectFile) return; // active file has no project — keep current panel
+    const folder = file.parent instanceof TFolder ? file.parent : null;
+    const projectFile = findFor(folder);
+    if (!projectFile) {
+      this.project = null;
+      this.renderNoProject(folder);
+      return;
+    }
 
     if (!force && projectFile.path === this.project?.file.path) return; // no change
     await this.loadFile(projectFile);
@@ -92,6 +97,45 @@ export class ProjectPanelView extends ItemView {
     contentEl.empty();
     contentEl.className = "mpp";
     contentEl.createEl("p", { text: msg, cls: "mpp-empty" });
+  }
+
+  // Active note isn't in any project folder: offer the project switcher
+  // (to jump to an existing one) plus a button to create one here.
+  private renderNoProject(folder: TFolder | null) {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.className = "mpp";
+
+    const fixed = contentEl.createDiv("mpp-fixed");
+    const header = fixed.createDiv("mpp-header");
+
+    const projects = discover(this.app);
+    if (projects.length) {
+      const sel = header.createEl("select", { cls: "mpp-project-select dropdown" });
+      const placeholder = sel.createEl("option", { text: "Jump to project…", value: "" });
+      placeholder.selected = true;
+      placeholder.disabled = true;
+      for (const p of projects) sel.createEl("option", { text: p.title, value: p.file.path });
+      sel.addEventListener("change", () => {
+        const target = projects.find((p) => p.file.path === sel.value);
+        if (target) void this.loadFile(target.file);
+      });
+    } else {
+      header.createEl("h2", { text: "No project", cls: "mpp-title" });
+    }
+
+    contentEl.createEl("p", {
+      text: folder ? "This note isn't in a project folder yet." : "Open a note in a folder to create a project.",
+      cls: "mpp-empty",
+    });
+
+    if (folder) {
+      const actions = contentEl.createDiv("mpp-actions");
+      const btn = actions.createEl("button", { cls: "mpp-btn-claude mod-cta" });
+      setAntIcon(btn.createSpan({ cls: "mpp-btn-icon" }), "project");
+      btn.createSpan({ text: "Create project" });
+      btn.addEventListener("click", () => this.openSettings());
+    }
   }
 
   private renderProject() {
@@ -192,8 +236,14 @@ export class ProjectPanelView extends ItemView {
       renderNewNoteRow(this.app, body, this.project.vaultRelDir, () => void this.reload());
     }
 
+    // Delete is allowed on the Notes tab (in-vault) and any declared write path,
+    // but never on a read-only reference path.
+    const canDelete = tab.isNotes || (tab.access ?? "").includes("W");
     const tree = body.createDiv("nav-files-container");
-    renderTree(this.app, tree, tab.fsPath!, tab.relDir ?? null, tab.newestFirst ?? false);
+    renderTree(
+      this.app, tree, tab.fsPath!, tab.relDir ?? null, tab.newestFirst ?? false,
+      canDelete, () => void this.reload(),
+    );
   }
 
   private openSettings() {

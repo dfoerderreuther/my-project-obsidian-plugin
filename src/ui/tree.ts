@@ -13,6 +13,8 @@ export function renderTree(
   fsDir: string,
   relDir: string | null,
   newestFirst: boolean,
+  canDelete = false,
+  onDeleted?: () => void,
 ) {
   let entries: fs.Dirent[];
   try {
@@ -32,13 +34,13 @@ export function renderTree(
   for (const dir of dirs) {
     renderNavFolder(
       app, container, dir.name, path.join(fsDir, dir.name),
-      relDir !== null ? relDir + "/" + dir.name : null, newestFirst,
+      relDir !== null ? relDir + "/" + dir.name : null, newestFirst, canDelete, onDeleted,
     );
   }
   for (const file of files) {
     renderNavFile(
       app, container, file.name, path.join(fsDir, file.name),
-      relDir !== null ? relDir + "/" + file.name : null,
+      relDir !== null ? relDir + "/" + file.name : null, canDelete, onDeleted,
     );
   }
   if (!dirs.length && !files.length) {
@@ -53,6 +55,8 @@ function renderNavFolder(
   fsPath: string,
   relPath: string | null,
   newestFirst: boolean,
+  canDelete: boolean,
+  onDeleted?: () => void,
 ) {
   // Native file-explorer markup: .tree-item.nav-folder > .tree-item-self.nav-folder-title
   const folderEl = container.createDiv({ cls: "tree-item nav-folder is-collapsed" });
@@ -75,7 +79,7 @@ function renderNavFolder(
     if (!collapsed) {
       if (!childrenEl) {
         childrenEl = folderEl.createDiv({ cls: "tree-item-children nav-folder-children" });
-        renderTree(app, childrenEl, fsPath, relPath, newestFirst);
+        renderTree(app, childrenEl, fsPath, relPath, newestFirst, canDelete, onDeleted);
       }
     } else if (childrenEl) {
       childrenEl.remove(); // Obsidian removes children DOM when collapsing
@@ -83,8 +87,26 @@ function renderNavFolder(
     }
   });
 
+  const remove = async () => {
+    try {
+      if (relPath !== null) {
+        const af = app.vault.getAbstractFileByPath(normalizePath(relPath));
+        if (af) await app.fileManager.trashFile(af);
+      } else {
+        await fs.promises.rm(fsPath, { recursive: true, force: true });
+      }
+      folderEl.remove();
+      onDeleted?.();
+    } catch (err) {
+      new Notice(`Failed to delete: ${(err as Error).message}`);
+    }
+  };
+
   titleEl.addEventListener("contextmenu", (e) =>
-    showRowMenu(e, { name, fsPath, openLabel: "Open in Finder", open: () => openPath(fsPath) }));
+    showRowMenu(e, {
+      name, fsPath, openLabel: "Open in Finder", open: () => openPath(fsPath),
+      canDelete, remove,
+    }));
 }
 
 function renderNavFile(
@@ -93,6 +115,8 @@ function renderNavFile(
   name: string,
   fsPath: string,
   relPath: string | null,
+  canDelete: boolean,
+  onDeleted?: () => void,
 ) {
   const ext      = path.extname(name).toLowerCase();
   const baseName = name.slice(0, -ext.length) || name;
@@ -123,14 +147,32 @@ function renderNavFile(
     }
   };
 
+  const remove = async () => {
+    try {
+      if (relPath !== null) {
+        const af = app.vault.getAbstractFileByPath(normalizePath(relPath));
+        if (af) await app.fileManager.trashFile(af);
+      } else {
+        await fs.promises.unlink(fsPath);
+      }
+      fileEl.remove();
+      onDeleted?.();
+    } catch (err) {
+      new Notice(`Failed to delete: ${(err as Error).message}`);
+    }
+  };
+
   titleEl.addEventListener("click", open);
-  titleEl.addEventListener("contextmenu", (e) => showRowMenu(e, { name, fsPath, open }));
+  titleEl.addEventListener("contextmenu", (e) => showRowMenu(e, { name, fsPath, open, canDelete, remove }));
 }
 
-// Right-click menu for a file/folder row: Open, Copy path, Copy name.
+// Right-click menu for a file/folder row: Open, Copy path, Copy name, (Delete).
 function showRowMenu(
   e: MouseEvent,
-  opts: { name: string; fsPath: string; open: () => void; openLabel?: string },
+  opts: {
+    name: string; fsPath: string; open: () => void; openLabel?: string;
+    canDelete?: boolean; remove?: () => void | Promise<void>;
+  },
 ) {
   e.preventDefault();
   e.stopPropagation();
@@ -145,5 +187,12 @@ function showRowMenu(
     void navigator.clipboard.writeText(opts.name);
     new Notice("Name copied");
   }));
+  if (opts.canDelete && opts.remove) {
+    menu.addSeparator();
+    menu.addItem((i) => i.setTitle("Delete").setIcon("lucide-trash-2").onClick(() => {
+      if (!window.confirm(`Delete "${opts.name}"? This cannot be undone.`)) return;
+      void opts.remove!();
+    }));
+  }
   menu.showAtMouseEvent(e);
 }
