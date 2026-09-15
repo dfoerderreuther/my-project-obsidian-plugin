@@ -314,6 +314,7 @@
 }
 
 .mpp-btn-claude,
+.mpp-btn-copilot,
 .mpp-btn-wf {
   display: inline-flex;
   align-items: center;
@@ -324,12 +325,24 @@
   cursor: pointer;
   border: none;
   white-space: nowrap;
+  gap: 5px;
 }
+
+.mpp-btn-claude {
+  background: #D97757;
+  color: #fff;
+}
+.mpp-btn-claude:hover { background: #c96a4c; }
+
+.mpp-btn-copilot {
+  background: #8957e5;
+  color: #fff;
+}
+.mpp-btn-copilot:hover { background: #7a45df; }
 
 .mpp-btn-wf {
   background: var(--interactive-normal);
   color: var(--text-normal);
-  gap: 5px;
 }
 .mpp-btn-wf:hover { background: var(--interactive-hover); }
 
@@ -420,4 +433,12 @@
   text-align: center;
   padding: 12px 8px;
   margin: 0;
+}
+
+/* ── Drag and drop ───────────────────────────────────────────────────────── */
+
+.mpp-drop-target {
+  background: var(--interactive-hover);
+  outline: 1px dashed var(--interactive-accent);
+  outline-offset: -1px;
 }

@@ -1,4 +1,4 @@
-import { App, Notice, TFile } from "obsidian";
+import { App, Notice, TFile, TFolder, normalizePath } from "obsidian";
 import { TERMINAL_VIEW_TYPE } from "../constants";
 
 // Absolute filesystem path of the vault root.
@@ -31,6 +31,31 @@ export function openNoteLeaf(app: App, file: TFile): void {
   const leaf = app.workspace.getLeaf("tab");
   void leaf.openFile(file);
   app.workspace.setActiveLeaf(leaf, { focus: true });
+}
+
+// Copy a wikilink for a vault entry, pasteable into another note.
+// Files: honors user's link-format setting via generateMarkdownLink.
+// Folders (no TFile target): plain `[[relPath]]` wikilink.
+export function copyAsLink(app: App, relPath: string, isDir: boolean): void {
+  const af = !isDir ? app.vault.getAbstractFileByPath(normalizePath(relPath)) : null;
+  const link = af instanceof TFile
+    ? app.fileManager.generateMarkdownLink(af, "")
+    : `[[${relPath}]]`;
+  void navigator.clipboard.writeText(link);
+  new Notice("Link copied");
+}
+
+// Reveal a vault folder in Obsidian's built-in file explorer (left sidebar).
+export function revealInFileExplorer(app: App, vaultRelDir: string): void {
+  const folder = app.vault.getAbstractFileByPath(normalizePath(vaultRelDir));
+  if (!(folder instanceof TFolder)) { new Notice("Folder not found in vault"); return; }
+
+  const leaf = app.workspace.getLeavesOfType("file-explorer")[0];
+  if (!leaf) { new Notice("File explorer isn't open"); return; }
+
+  app.workspace.revealLeaf(leaf);
+  const view = leaf.view as unknown as { revealInFolder?: (f: TFolder) => void };
+  view.revealInFolder?.(folder);
 }
 
 // Resolve once the metadata cache reflects a change to `file` (or after a timeout).

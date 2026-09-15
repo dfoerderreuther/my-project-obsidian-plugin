@@ -1,13 +1,13 @@
-import { ItemView, Notice, TFile, TFolder, WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, setIcon, TFile, TFolder, WorkspaceLeaf } from "obsidian";
 import * as path from "path";
 import { VIEW_TYPE } from "../constants";
 import { Project, ProjectLink } from "../model/project";
 import { discover, findFor, load } from "../model/projectStore";
 import { saveLinks } from "../model/persistence";
-import { openPath, waitForMetadata } from "../util/obsidian";
+import { openPath, revealInFileExplorer, waitForMetadata } from "../util/obsidian";
 import { DirWatcher } from "../util/watch";
 import { setAntIcon } from "../icons";
-import { openClaudeCode, openTerminalIn } from "../services/terminal";
+import { openClaudeCode, openCopilotCli, openTerminalIn } from "../services/terminal";
 import { renderHeader } from "./header";
 import { renderTree } from "./tree";
 import { renderLinksTab } from "./linksTab";
@@ -153,6 +153,7 @@ export class ProjectPanelView extends ItemView {
       onReload: () => void this.reload(),
       onSettings: () => this.openSettings(),
       onClaude: () => void openClaudeCode(this.app, project),
+      onCopilot: () => void openCopilotCli(this.app, project),
     });
 
     // Tabs: Notes, Links, then writable (RW/W) paths, then read-only (R).
@@ -230,6 +231,11 @@ export class ProjectPanelView extends ItemView {
     const finder = bar.createDiv({ cls: "mpp-path-finder", attr: { title: "Open in Finder" } });
     setAntIcon(finder, "folderOpen");
     finder.addEventListener("click", () => openPath(tab.fsPath!));
+    if (tab.relDir) {
+      const reveal = bar.createDiv({ cls: "mpp-path-finder", attr: { title: "Reveal in file explorer" } });
+      setIcon(reveal, "compass");
+      reveal.addEventListener("click", () => revealInFileExplorer(this.app, tab.relDir!));
+    }
 
     // Notes tab: new-note creator on top, above the file tree.
     if (tab.isNotes && this.project) {

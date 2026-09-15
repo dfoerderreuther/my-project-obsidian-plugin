@@ -51,7 +51,7 @@ export async function ensureReady(app: App): Promise<boolean> {
 
   // Not installed → send the user to its install page.
   const frag = document.createDocumentFragment();
-  frag.appendChild(document.createTextNode("Claude Code needs the Terminal plugin. "));
+  frag.appendChild(document.createTextNode("This button needs the Terminal plugin. "));
   const link = document.createElement("a");
   link.textContent = "Click to install.";
   link.href = "#";
@@ -131,6 +131,14 @@ async function spawnTerminal(app: App, cwd: string, title: string, cmd: string |
 export function openClaudeCode(app: App, project: Project): Promise<void> {
   const title = (project.frontmatter.title ?? "Project").replace(/'/g, "");
   const cmd = `export PATH=$HOME/.local/bin:$PATH; printf '\\e]0;${title}\\a'; claude --permission-mode auto; exec zsh -l`;
+  return spawnTerminal(app, project.absDir, title, cmd);
+}
+
+// Terminal running GitHub Copilot CLI in the project directory, kept alive after it exits.
+// Prepend ~/.local/bin (where CLI tools commonly get installed) to PATH.
+export function openCopilotCli(app: App, project: Project): Promise<void> {
+  const title = (project.frontmatter.title ?? "Project").replace(/'/g, "");
+  const cmd = `export PATH=$HOME/.local/bin:$PATH; printf '\\e]0;${title}\\a'; copilot; exec zsh -l`;
   return spawnTerminal(app, project.absDir, title, cmd);
 }
 
