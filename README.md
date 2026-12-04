@@ -22,6 +22,16 @@ Each project folder holds a `_PROJECT.md` describing the project (title, links, 
 - Auto-reload when files change (watches the notes folder and every external path).
 - Create/edit a project by right-clicking any folder in Obsidian's file explorer.
 
+### Plugin settings
+
+Open **Settings → My Project Panel** to enable or hide the Claude Code and Copilot launchers, and edit their command-line parameters. Both launchers default to on. Parameters default to `--permission-mode auto` for Claude Code and `--yolo` for Copilot, preserving the existing launch commands. Clear a parameter field to launch without arguments. Changes are saved automatically and apply to open panels.
+
+Parameters are interpreted by the terminal's shell, so only enter trusted arguments. Both default parameter values allow automatic tool execution.
+
+**Environment variables** is a shared multiline field for both launchers. Enter one `NAME=value` per line. Unquoted and double-quoted values expand `$VARIABLE` and `${VARIABLE}` using the terminal's environment, including variables defined on earlier lines. For example, `COPILOT_HOME="$HOME/.felix/copilot"` works with Copilot parameters `--agent felix`. Single-quoted values and escaped dollar signs remain literal. Command substitution and other shell expressions are not executed. Blank lines and lines beginning with `#` are ignored. Invalid entries prevent launch and show a notice. Variables apply to newly launched assistant terminals; plain folder terminals are unchanged.
+
+These settings are stored in plain text in `.obsidian/plugins/my-project-panel/data.json`, which may be synced with your vault. Avoid storing secrets here.
+
 ## `_PROJECT.md` format
 
 Put a `_PROJECT.md` at the root of a project folder:

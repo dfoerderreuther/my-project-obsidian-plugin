@@ -13,6 +13,7 @@ import { renderTree } from "./tree";
 import { renderLinksTab } from "./linksTab";
 import { renderNewNoteRow } from "./newNote";
 import { ProjectSettingsModal } from "./ProjectSettingsModal";
+import { PluginSettings } from "../model/settings";
 
 interface Tab {
   label: string;
@@ -29,7 +30,7 @@ export class ProjectPanelView extends ItemView {
   private activeTabLabel: string | null = null; // remembered tab across reloads
   private watcher = new DirWatcher(() => void this.reload());
 
-  constructor(leaf: WorkspaceLeaf) {
+  constructor(leaf: WorkspaceLeaf, private settings: PluginSettings) {
     super(leaf);
   }
 
@@ -78,6 +79,10 @@ export class ProjectPanelView extends ItemView {
   // Public: force-show a specific project (used by the file-explorer menu).
   async showProject(projectFile: TFile) {
     await this.loadFile(projectFile);
+  }
+
+  refreshSettings(): void {
+    this.renderProject();
   }
 
   // Reload the currently shown project (reload button, watchers, after saves).
@@ -152,8 +157,12 @@ export class ProjectPanelView extends ItemView {
       onSelectProject: (file) => void this.loadFile(file),
       onReload: () => void this.reload(),
       onSettings: () => this.openSettings(),
-      onClaude: () => void openClaudeCode(this.app, project),
-      onCopilot: () => void openCopilotCli(this.app, project),
+      onClaude: this.settings.claudeCodeEnabled
+        ? () => void openClaudeCode(this.app, project, this.settings.claudeCodeParameters, this.settings.environmentVariables)
+        : undefined,
+      onCopilot: this.settings.copilotEnabled
+        ? () => void openCopilotCli(this.app, project, this.settings.copilotParameters, this.settings.environmentVariables)
+        : undefined,
     });
 
     // Tabs: Notes, Links, then writable (RW/W) paths, then read-only (R).

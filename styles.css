@@ -17,27 +17,32 @@
 .mpp-tabs {
   flex: 0 0 auto;
   display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 35%;
   gap: 2px;
   padding: 0 8px;
   border-bottom: 1px solid var(--background-modifier-border);
-  overflow-x: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .mpp-tab {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 5px;
   padding: 6px 10px;
   cursor: pointer;
   font-size: var(--font-ui-small);
   color: var(--text-muted);
-  border-bottom: 2px solid transparent;
-  white-space: nowrap;
-  margin-bottom: -1px;
+  border-left: 2px solid transparent;
+  white-space: normal;
 }
 .mpp-tab:hover { color: var(--text-normal); }
 .mpp-tab.is-active {
   color: var(--text-normal);
-  border-bottom-color: var(--color-accent);
+  border-left-color: var(--color-accent);
   font-weight: 600;
 }
 .mpp-tab-icon {
@@ -47,14 +52,15 @@
 }
 .mpp-tab-icon svg { width: 14px; height: 14px; }
 .mpp-tab-label {
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Scrollable tab body */
 .mpp-tab-body {
   flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
   overflow-y: auto;
   padding: 8px 10px 40px;
 }

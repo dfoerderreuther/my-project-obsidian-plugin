@@ -6,8 +6,8 @@ export interface HeaderCallbacks {
   onSelectProject(file: TFile): void;
   onReload(): void;
   onSettings(): void;
-  onClaude(): void;
-  onCopilot(): void;
+  onClaude?(): void;
+  onCopilot?(): void;
 }
 
 // Fixed top region: project switcher/title + reload + gear, activity badge, action buttons.
@@ -43,15 +43,20 @@ export function renderHeader(
   gear.addEventListener("click", () => cb.onSettings());
 
   // Action buttons.
+  if (!cb.onClaude && !cb.onCopilot) return;
   const actions = fixed.createDiv("mpp-actions");
 
-  const claudeBtn = actions.createEl("button", { cls: "mpp-btn-claude" });
-  setAntIcon(claudeBtn.createSpan({ cls: "mpp-btn-icon" }), "claude");
-  claudeBtn.createSpan({ text: "Claude Code" });
-  claudeBtn.addEventListener("click", () => cb.onClaude());
+  if (cb.onClaude) {
+    const claudeBtn = actions.createEl("button", { cls: "mpp-btn-claude" });
+    setAntIcon(claudeBtn.createSpan({ cls: "mpp-btn-icon" }), "claude");
+    claudeBtn.createSpan({ text: "Claude Code" });
+    claudeBtn.addEventListener("click", () => cb.onClaude?.());
+  }
 
-  const copilotBtn = actions.createEl("button", { cls: "mpp-btn-copilot" });
-  setAntIcon(copilotBtn.createSpan({ cls: "mpp-btn-icon" }), "github");
-  copilotBtn.createSpan({ text: "GitHub Copilot" });
-  copilotBtn.addEventListener("click", () => cb.onCopilot());
+  if (cb.onCopilot) {
+    const copilotBtn = actions.createEl("button", { cls: "mpp-btn-copilot" });
+    setAntIcon(copilotBtn.createSpan({ cls: "mpp-btn-icon" }), "github");
+    copilotBtn.createSpan({ text: "GitHub Copilot" });
+    copilotBtn.addEventListener("click", () => cb.onCopilot?.());
+  }
 }

@@ -5,13 +5,20 @@ import { ProjectFrontmatter } from "./model/project";
 import { waitForMetadata } from "./util/obsidian";
 import { ProjectPanelView } from "./ui/ProjectPanelView";
 import { ProjectSettingsModal } from "./ui/ProjectSettingsModal";
+import { DEFAULT_SETTINGS, PluginSettings } from "./model/settings";
+import { MyProjectSettingTab } from "./ui/PluginSettingsTab";
 
 export default class MyProjectPlugin extends Plugin {
+  settings: PluginSettings = { ...DEFAULT_SETTINGS };
+
   async onload() {
+    this.settings = { ...DEFAULT_SETTINGS, ...await this.loadData() };
+    this.addSettingTab(new MyProjectSettingTab(this.app, this));
+
     // Register the Ant Design "project" icon for the ribbon + view tab.
     addIcon("my-project", antIconBody("project"));
 
-    this.registerView(VIEW_TYPE, (leaf) => new ProjectPanelView(leaf));
+    this.registerView(VIEW_TYPE, (leaf) => new ProjectPanelView(leaf, this.settings));
 
     this.addRibbonIcon("my-project", "My Project Panel", () => this.activateView());
 
@@ -47,6 +54,13 @@ export default class MyProjectPlugin extends Plugin {
 
   async onunload() {
     this.app.workspace.detachLeavesOfType(VIEW_TYPE);
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      if (leaf.view instanceof ProjectPanelView) leaf.view.refreshSettings();
+    }
   }
 
   // Open the settings modal for a folder, then reveal + load the project panel.

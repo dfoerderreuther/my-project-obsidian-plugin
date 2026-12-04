@@ -4,6 +4,8 @@ import * as path from "path";
 import { TERMINAL_PROFILE, TERMINAL_VIEW_TYPE } from "../constants";
 import { vaultBasePath } from "../util/obsidian";
 import { Project } from "../model/project";
+import { DEFAULT_SETTINGS } from "../model/settings";
+import { environmentExports } from "../util/environment";
 
 // Read the terminal plugin's macOS integrated profile OBJECT from its data.json.
 function loadTerminalProfile(app: App): Record<string, unknown> | null {
@@ -126,20 +128,39 @@ async function spawnTerminal(app: App, cwd: string, title: string, cmd: string |
   }
 }
 
-// Terminal running Claude Code (auto permission mode) in the project directory,
+// Terminal running Claude Code in the project directory,
 // kept alive after it exits. Prepend ~/.local/bin (where `claude` lives) to PATH.
-export function openClaudeCode(app: App, project: Project): Promise<void> {
+export function openClaudeCode(
+  app: App, project: Project,
+  parameters = DEFAULT_SETTINGS.claudeCodeParameters,
+  environmentVariables = DEFAULT_SETTINGS.environmentVariables,
+): Promise<void> {
+  return openAssistant(app, project, "claude", parameters, environmentVariables);
+}
+
+async function openAssistant(
+  app: App, project: Project, executable: string, parameters: string, environmentVariables: string,
+): Promise<void> {
+  let exports: string;
+  try {
+    exports = environmentExports(environmentVariables);
+  } catch (error) {
+    new Notice(error instanceof Error ? error.message : String(error));
+    return;
+  }
   const title = (project.frontmatter.title ?? "Project").replace(/'/g, "");
-  const cmd = `export PATH=$HOME/.local/bin:$PATH; printf '\\e]0;${title}\\a'; claude --permission-mode auto; exec zsh -l`;
+  const cmd = `export PATH=$HOME/.local/bin:$PATH; ${exports}printf '\\e]0;${title}\\a'; ${executable}${parameters.trim() ? ` ${parameters.trim()}` : ""}; exec zsh -l`;
   return spawnTerminal(app, project.absDir, title, cmd);
 }
 
 // Terminal running GitHub Copilot CLI in the project directory, kept alive after it exits.
 // Prepend ~/.local/bin (where CLI tools commonly get installed) to PATH.
-export function openCopilotCli(app: App, project: Project): Promise<void> {
-  const title = (project.frontmatter.title ?? "Project").replace(/'/g, "");
-  const cmd = `export PATH=$HOME/.local/bin:$PATH; printf '\\e]0;${title}\\a'; copilot; exec zsh -l`;
-  return spawnTerminal(app, project.absDir, title, cmd);
+export function openCopilotCli(
+  app: App, project: Project,
+  parameters = DEFAULT_SETTINGS.copilotParameters,
+  environmentVariables = DEFAULT_SETTINGS.environmentVariables,
+): Promise<void> {
+  return openAssistant(app, project, "copilot", parameters, environmentVariables);
 }
 
 // Plain integrated terminal in an arbitrary folder, tab titled with the folder name.
