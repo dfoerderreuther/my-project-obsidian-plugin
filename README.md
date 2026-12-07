@@ -10,6 +10,7 @@ Each project folder holds a `_PROJECT.md` describing the project (title, links, 
 - **Sets Claude Code's scope.** On save it writes a `.claude/settings.json` next to `_PROJECT.md` that grants edit/write permission to the project folder and your writable paths, marks read-only references, and denies dangerous shell commands.
 - **Gives Claude Code context.** It also writes a `CLAUDE.md` (in a managed block) telling Claude where things go: Markdown/notes → the Obsidian notes folder; documents and other files → the first writable files folder.
 - **Opens Claude Code with one click**, in an integrated terminal already `cd`-ed into the project directory, running `claude --permission-mode auto`. A plain terminal button per folder is available too.
+- **Offers two Copilot interfaces.** **Copilot CLI** opens the existing terminal interface. **Copilot** opens a native chat tab backed by the local CLI over [ACP](https://agentclientprotocol.com/), with streamed Markdown responses and tool approval controls.
 
 ### Panel features
 
@@ -24,13 +25,25 @@ Each project folder holds a `_PROJECT.md` describing the project (title, links, 
 
 ### Plugin settings
 
-Open **Settings → My Project Panel** to enable or hide the Claude Code and Copilot launchers, and edit their command-line parameters. Both launchers default to on. Parameters default to `--permission-mode auto` for Claude Code and `--yolo` for Copilot, preserving the existing launch commands. Clear a parameter field to launch without arguments. Changes are saved automatically and apply to open panels.
+Open **Settings → My Project Panel** to independently enable or hide **Claude Code**, **Copilot CLI**, and **Copilot**. All launchers default to on. Each has its own parameter field. Existing Copilot settings remain assigned to **Copilot CLI**, including saved parameters and its enabled/disabled state.
 
-Parameters are interpreted by the terminal's shell, so only enter trusted arguments. Both default parameter values allow automatic tool execution.
+Parameters default to `--permission-mode auto` for Claude Code and `--yolo` for Copilot CLI, preserving the existing terminal launch commands. Native Copilot chat parameters default to empty; `--acp` is supplied automatically. Set **Copilot Parameters** to `--agent felix` to use Felix in native chat. Changes save automatically; chat parameter and environment changes apply when a connection starts, such as after **New chat**.
 
-**Environment variables** is a shared multiline field for both launchers. Enter one `NAME=value` per line. Unquoted and double-quoted values expand `$VARIABLE` and `${VARIABLE}` using the terminal's environment, including variables defined on earlier lines. For example, `COPILOT_HOME="$HOME/.felix/copilot"` works with Copilot parameters `--agent felix`. Single-quoted values and escaped dollar signs remain literal. Command substitution and other shell expressions are not executed. Blank lines and lines beginning with `#` are ignored. Invalid entries prevent launch and show a notice. Variables apply to newly launched assistant terminals; plain folder terminals are unchanged.
+Parameters are interpreted by the launcher's shell, so only enter trusted arguments. The terminal defaults allow automatic tool execution. Native chat presents permission requests from Copilot; existing CLI permission rules and explicit bypass flags still apply.
+
+**Environment variables** is shared by all three launchers. Enter one `NAME=value` per line. Unquoted and double-quoted values expand `$VARIABLE` and `${VARIABLE}` using the login shell's environment, including variables defined on earlier lines. For example, `COPILOT_HOME="$HOME/.felix/copilot"` works with Copilot parameters `--agent felix`. Single-quoted values and escaped dollar signs remain literal. Command substitution and other shell expressions in this field are not executed. Blank lines and lines beginning with `#` are ignored. Invalid entries prevent launch and show an error. Plain folder terminals are unchanged.
 
 These settings are stored in plain text in `.obsidian/plugins/my-project-panel/data.json`, which may be synced with your vault. Avoid storing secrets here.
+
+### Native Copilot chat
+
+Click **Copilot** in a project panel to open or focus its chat tab in the lower panel alongside terminal tabs. If no assistant tabs are open, the plugin creates a split below the notes. Each project has a separate conversation. Send with Enter, use Shift+Enter for a new line, and click **Stop** to cancel a turn. Tool activity appears in expandable cards. Permission requests show the choices supplied by Copilot and wait for your decision.
+
+**New chat** starts a fresh conversation. The session ID is saved with the Obsidian workspace layout; a restored tab reloads its conversation from the CLI when you next send a message. Closing the tab or unloading the plugin stops its Copilot process and cancels pending approval prompts. Chat supports text prompts; attachments and structured question forms are not included.
+
+The interface uses [assistant-ui](https://github.com/assistant-ui/assistant-ui) (MIT) for its chat components and external-store runtime. Markdown uses Obsidian's renderer, including note links and code formatting. There is no assistant-ui hosted-service dependency.
+
+The chat uses your local CLI sign-in and agent configuration. It does not need the Terminal plugin or a separate web server. The plugin adds no hosted backend; Copilot still connects to its configured model provider and tools. ACP filesystem and terminal client capabilities are not advertised, so Copilot manages its own tools and permissions.
 
 ## `_PROJECT.md` format
 
@@ -54,8 +67,9 @@ You don't have to write this by hand — use the panel's gear icon, or right-cli
 ## Requirements
 
 - **Desktop only** (uses the local filesystem and Electron).
-- **[Terminal](https://github.com/polyipseity/obsidian-terminal)** plugin (id `terminal`) — required for the Claude Code and Terminal buttons. The plugin will offer to enable it if installed, or link you to install it.
+- **[Terminal](https://github.com/polyipseity/obsidian-terminal)** plugin (id `terminal`) — required for Claude Code, Copilot CLI, and plain Terminal buttons. Native Copilot chat works without it.
 - **[Claude Code](https://claude.com/claude-code)** CLI on your `PATH` (the plugin also prepends `~/.local/bin`).
+- **Copilot CLI** with ACP support on your login shell's `PATH`, signed in with `copilot login`, for either Copilot interface. Native chat currently supports macOS and Linux.
 
 ## Install
 
@@ -100,6 +114,7 @@ Requires `git` and Node/npm.
 ```bash
 npm run dev     # esbuild watch (unminified, inline sourcemap)
 npm run build   # production build (minified)
+npm test        # settings and ACP regression tests
 bash install.sh # build + copy into the vault from .env
 ```
 

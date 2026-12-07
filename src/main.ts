@@ -1,12 +1,13 @@
 import { addIcon, Plugin, TFile, TFolder } from "obsidian";
-import { VIEW_TYPE } from "./constants";
+import { COPILOT_CHAT_VIEW_TYPE, VIEW_TYPE } from "./constants";
 import { antIconBody, setAntIcon } from "./icons";
-import { ProjectFrontmatter } from "./model/project";
-import { waitForMetadata } from "./util/obsidian";
+import { Project, ProjectFrontmatter } from "./model/project";
+import { openAssistantLeaf, waitForMetadata } from "./util/obsidian";
 import { ProjectPanelView } from "./ui/ProjectPanelView";
 import { ProjectSettingsModal } from "./ui/ProjectSettingsModal";
 import { DEFAULT_SETTINGS, PluginSettings } from "./model/settings";
 import { MyProjectSettingTab } from "./ui/PluginSettingsTab";
+import { CopilotChatView } from "./ui/CopilotChatView";
 
 export default class MyProjectPlugin extends Plugin {
   settings: PluginSettings = { ...DEFAULT_SETTINGS };
@@ -18,7 +19,8 @@ export default class MyProjectPlugin extends Plugin {
     // Register the Ant Design "project" icon for the ribbon + view tab.
     addIcon("my-project", antIconBody("project"));
 
-    this.registerView(VIEW_TYPE, (leaf) => new ProjectPanelView(leaf, this.settings));
+    this.registerView(VIEW_TYPE, (leaf) => new ProjectPanelView(leaf, this.settings, (project) => this.openCopilotChat(project)));
+    this.registerView(COPILOT_CHAT_VIEW_TYPE, (leaf) => new CopilotChatView(leaf, this.settings));
 
     this.addRibbonIcon("my-project", "My Project Panel", () => this.activateView());
 
@@ -54,12 +56,29 @@ export default class MyProjectPlugin extends Plugin {
 
   async onunload() {
     this.app.workspace.detachLeavesOfType(VIEW_TYPE);
+    this.app.workspace.detachLeavesOfType(COPILOT_CHAT_VIEW_TYPE);
+  }
+
+  private async openCopilotChat(project: Project): Promise<void> {
+    if (!this.settings.copilotChatEnabled) return;
+    const existing = this.app.workspace.getLeavesOfType(COPILOT_CHAT_VIEW_TYPE).find((leaf) =>
+      leaf.view instanceof CopilotChatView && leaf.view.getState().projectPath === project.file.path,
+    );
+    const leaf = existing ?? openAssistantLeaf(this.app);
+    if (!existing) await leaf.setViewState({
+      type: COPILOT_CHAT_VIEW_TYPE, active: true, state: { projectPath: project.file.path },
+    });
+    if (leaf.view instanceof CopilotChatView) leaf.view.showProject(project);
+    await this.app.workspace.revealLeaf(leaf);
   }
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       if (leaf.view instanceof ProjectPanelView) leaf.view.refreshSettings();
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType(COPILOT_CHAT_VIEW_TYPE)) {
+      if (leaf.view instanceof CopilotChatView) leaf.view.refreshSettings();
     }
   }
 

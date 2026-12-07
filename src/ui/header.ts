@@ -7,6 +7,7 @@ export interface HeaderCallbacks {
   onReload(): void;
   onSettings(): void;
   onClaude?(): void;
+  onCopilotCli?(): void;
   onCopilot?(): void;
 }
 
@@ -43,7 +44,7 @@ export function renderHeader(
   gear.addEventListener("click", () => cb.onSettings());
 
   // Action buttons.
-  if (!cb.onClaude && !cb.onCopilot) return;
+  if (!cb.onClaude && !cb.onCopilotCli && !cb.onCopilot) return;
   const actions = fixed.createDiv("mpp-actions");
 
   if (cb.onClaude) {
@@ -53,10 +54,17 @@ export function renderHeader(
     claudeBtn.addEventListener("click", () => cb.onClaude?.());
   }
 
+  if (cb.onCopilotCli) {
+    const copilotBtn = actions.createEl("button", { cls: "mpp-btn-copilot-cli" });
+    setAntIcon(copilotBtn.createSpan({ cls: "mpp-btn-icon" }), "github");
+    copilotBtn.createSpan({ text: "Copilot CLI" });
+    copilotBtn.addEventListener("click", () => cb.onCopilotCli?.());
+  }
+
   if (cb.onCopilot) {
     const copilotBtn = actions.createEl("button", { cls: "mpp-btn-copilot" });
     setAntIcon(copilotBtn.createSpan({ cls: "mpp-btn-icon" }), "github");
-    copilotBtn.createSpan({ text: "GitHub Copilot" });
+    copilotBtn.createSpan({ text: "Copilot" });
     copilotBtn.addEventListener("click", () => cb.onCopilot?.());
   }
 }

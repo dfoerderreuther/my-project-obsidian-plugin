@@ -30,7 +30,10 @@ export class ProjectPanelView extends ItemView {
   private activeTabLabel: string | null = null; // remembered tab across reloads
   private watcher = new DirWatcher(() => void this.reload());
 
-  constructor(leaf: WorkspaceLeaf, private settings: PluginSettings) {
+  constructor(
+    leaf: WorkspaceLeaf, private settings: PluginSettings,
+    private openCopilotChat: (project: Project) => Promise<void>,
+  ) {
     super(leaf);
   }
 
@@ -160,8 +163,11 @@ export class ProjectPanelView extends ItemView {
       onClaude: this.settings.claudeCodeEnabled
         ? () => void openClaudeCode(this.app, project, this.settings.claudeCodeParameters, this.settings.environmentVariables)
         : undefined,
-      onCopilot: this.settings.copilotEnabled
+      onCopilotCli: this.settings.copilotEnabled
         ? () => void openCopilotCli(this.app, project, this.settings.copilotParameters, this.settings.environmentVariables)
+        : undefined,
+      onCopilot: this.settings.copilotChatEnabled
+        ? () => void this.openCopilotChat(project)
         : undefined,
     });
 

@@ -34,8 +34,8 @@ export class MyProjectSettingTab extends PluginSettingTab {
         }));
 
     new Setting(containerEl)
-      .setName("Copilot")
-      .setDesc("Show the GitHub Copilot launcher in the project panel.")
+      .setName("Copilot CLI")
+      .setDesc("Show the Copilot CLI terminal launcher in the project panel.")
       .addToggle((toggle) => toggle
         .setValue(this.plugin.settings.copilotEnabled)
         .onChange(async (value) => {
@@ -44,7 +44,7 @@ export class MyProjectSettingTab extends PluginSettingTab {
         }));
 
     new Setting(containerEl)
-      .setName("Copilot Parameters")
+      .setName("Copilot CLI Parameters")
       .setDesc("Command-line arguments passed to copilot. Leave empty for no arguments.")
       .addText((text) => text
         .setPlaceholder(DEFAULT_SETTINGS.copilotParameters)
@@ -55,8 +55,29 @@ export class MyProjectSettingTab extends PluginSettingTab {
         }));
 
     new Setting(containerEl)
+      .setName("Copilot")
+      .setDesc("Show the native Copilot chat launcher. Does not require the Terminal plugin.")
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.copilotChatEnabled)
+        .onChange(async (value) => {
+          this.plugin.settings.copilotChatEnabled = value;
+          await this.plugin.saveSettings();
+        }));
+
+    new Setting(containerEl)
+      .setName("Copilot Parameters")
+      .setDesc("Arguments for native chat, for example --agent felix. ACP is enabled automatically. Empty by default, so tool permissions can be reviewed in chat.")
+      .addText((text) => text
+        .setPlaceholder("--agent felix")
+        .setValue(this.plugin.settings.copilotChatParameters)
+        .onChange(async (value) => {
+          this.plugin.settings.copilotChatParameters = value;
+          await this.plugin.saveSettings();
+        }));
+
+    new Setting(containerEl)
       .setName("Environment variables")
-      .setDesc("Shared by Claude Code and Copilot. One NAME=value per line. Supports double quotes and $HOME or ${VARIABLE} expansion; single quotes keep values literal. Saved in plain text in the plugin's data.json.")
+      .setDesc("Shared by Claude Code, Copilot CLI and Copilot chat. One NAME=value per line. Supports double quotes and $HOME or ${VARIABLE} expansion; single quotes keep values literal. Saved in plain text in the plugin's data.json.")
       .addTextArea((text) => {
         text.inputEl.rows = 5;
         text.setPlaceholder('COPILOT_HOME="$HOME/.felix/copilot"')

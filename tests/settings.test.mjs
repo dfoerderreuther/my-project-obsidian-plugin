@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import vm from "node:vm";
-import { build } from "esbuild";
+import { load as loadModule } from "./helpers.mjs";
 
 class Element {
   children = [];
@@ -40,7 +38,8 @@ class Setting {
 
 const obsidian = {
   Plugin: class {
-    registerView(type, factory) { this.viewFactory = factory; }
+    viewFactories = {};
+    registerView(type, factory) { this.viewFactories[type] = factory; }
     addSettingTab(tab) { this.tab = tab; }
     addRibbonIcon() {}
     addCommand() {}
@@ -58,26 +57,12 @@ const obsidian = {
   addIcon() {},
 };
 
-async function load(entry) {
-  const { outputFiles } = await build({
-    entryPoints: [entry],
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    external: ["obsidian", "electron"],
-    write: false,
-  });
-  const module = { exports: {} };
-  const require = createRequire(import.meta.url);
-  vm.runInNewContext(outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (id) => id === "obsidian" ? obsidian : require(id),
+function load(entry) {
+  return loadModule(entry, { obsidian }, {
     document: { createElementNS: () => new Element() },
     sleep: async () => {},
     console,
   });
-  return module.exports;
 }
 
 test("settings load defaults, save all controls, and survive a reload", async () => {
@@ -96,14 +81,14 @@ test("settings load defaults, save all controls, and survive a reload", async ()
   assert.equal(plugin.tab.containerEl.children[0].text, "My Project Panel");
   const controls = plugin.tab.containerEl.children.slice(1);
   assert.deepEqual(controls.map((control) => control.value),
-    [true, "--permission-mode auto", true, "--yolo", ""]);
-  const view = plugin.viewFactory({});
+    [true, "--permission-mode auto", true, "--yolo", true, "", ""]);
+  const view = plugin.viewFactories["my-project-panel"]({});
   let refreshes = 0;
   view.refreshSettings = () => { refreshes++; };
   plugin.app.workspace.getLeavesOfType = () => [{ view }];
-  const values = [false, '--model "custom model"', false, "", "SHARED_VALUE=example"];
+  const values = [false, '--model "custom model"', false, "", true, "--agent felix", "SHARED_VALUE=example"];
   for (const [index, control] of controls.entries()) await control.change(values[index]);
-  assert.equal(refreshes, 5);
+  assert.equal(refreshes, 7);
   assert.equal(view.settings, plugin.settings);
   const reloaded = await start();
   assert.deepEqual(reloaded.tab.containerEl.children.slice(1).map((control) => control.value), values);
@@ -113,26 +98,82 @@ test("settings load defaults, save all controls, and survive a reload", async ()
   assert.equal(upgraded.settings.claudeCodeEnabled, false);
   assert.equal(upgraded.settings.copilotEnabled, true);
   assert.equal(upgraded.settings.environmentVariables, "");
+  stored = { copilotEnabled: false, copilotParameters: "--agent felix" };
+  const migrated = await start();
+  assert.equal(migrated.settings.copilotEnabled, false);
+  assert.equal(migrated.settings.copilotParameters, "--agent felix");
+  assert.equal(migrated.settings.copilotChatEnabled, true);
+  assert.equal(migrated.settings.copilotChatParameters, "");
 });
 
 test("header hides disabled launchers independently", async () => {
   const { renderHeader } = await load("src/ui/header.ts");
   for (const claude of [false, true]) {
-    for (const copilot of [false, true]) {
-      const root = new Element();
-      renderHeader(root, { frontmatter: { title: "Test" } }, [], {
-        onReload() {},
-        onSettings() {},
-        onClaude: claude ? () => {} : undefined,
-        onCopilot: copilot ? () => {} : undefined,
-      });
-      const actions = root.children.find((child) => child.cls === "mpp-actions");
-      assert.equal(actions?.children.length ?? 0, Number(claude) + Number(copilot));
-      const classes = actions?.children.map((child) => child.cls) ?? [];
-      assert.equal(classes.includes("mpp-btn-claude"), claude);
-      assert.equal(classes.includes("mpp-btn-copilot"), copilot);
+    for (const copilotCli of [false, true]) {
+      for (const copilot of [false, true]) {
+        const root = new Element();
+        renderHeader(root, { frontmatter: { title: "Test" } }, [], {
+          onReload() {},
+          onSettings() {},
+          onClaude: claude ? () => {} : undefined,
+          onCopilotCli: copilotCli ? () => {} : undefined,
+          onCopilot: copilot ? () => {} : undefined,
+        });
+        const actions = root.children.find((child) => child.cls === "mpp-actions");
+        assert.equal(actions?.children.length ?? 0, Number(claude) + Number(copilotCli) + Number(copilot));
+        const classes = actions?.children.map((child) => child.cls) ?? [];
+        assert.equal(classes.includes("mpp-btn-claude"), claude);
+        assert.equal(classes.includes("mpp-btn-copilot"), copilot);
+        assert.equal(classes.includes("mpp-btn-copilot-cli"), copilotCli);
+        for (const button of actions?.children ?? []) {
+          if (button.cls === "mpp-btn-copilot-cli") assert.equal(button.children.at(-1).text, "Copilot CLI");
+          if (button.cls === "mpp-btn-copilot") assert.equal(button.children.at(-1).text, "Copilot");
+        }
+      }
     }
   }
+});
+
+test("Copilot opens beside terminals and focuses an existing chat for the same project", async () => {
+  const { default: Plugin } = await load("src/main.ts");
+  const { TERMINAL_VIEW_TYPE, COPILOT_CHAT_VIEW_TYPE } = await load("src/constants.ts");
+  const plugin = new Plugin();
+  const parent = { children: [{}] };
+  const chats = [];
+  const revealed = [];
+  let created = 0;
+  const leaf = {
+    async setViewState(state) {
+      assert.equal(state.type, COPILOT_CHAT_VIEW_TYPE);
+      assert.equal(state.state.projectPath, "example/_PROJECT.md");
+      this.view = plugin.viewFactories[state.type]({});
+      this.view.contentEl = { querySelector: () => null };
+      chats.push(this);
+    },
+  };
+  plugin.app = { workspace: {
+    on() {},
+    getLeavesOfType: (type) => type === TERMINAL_VIEW_TYPE ? [{ parent }] : type === COPILOT_CHAT_VIEW_TYPE ? chats : [],
+    createLeafInParent(group, index) {
+      assert.equal(group, parent);
+      assert.equal(index, 1);
+      created++;
+      return leaf;
+    },
+    getLeaf() { assert.fail("Should reuse the terminal group"); },
+    revealLeaf(value) { revealed.push(value); },
+  } };
+  plugin.loadData = async () => null;
+  await plugin.onload();
+  const project = { file: { path: "example/_PROJECT.md" }, absDir: "/projects/example", frontmatter: { title: "Example" } };
+  await plugin.openCopilotChat(project);
+  await plugin.openCopilotChat(project);
+  assert.equal(created, 1);
+  assert.equal(revealed.length, 2);
+  assert.ok(revealed.every((value) => value === leaf));
+  plugin.settings.copilotChatEnabled = false;
+  await plugin.openCopilotChat(project);
+  assert.equal(revealed.length, 2);
 });
 
 test("launchers use custom and empty parameters in the project directory", async () => {

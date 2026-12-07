@@ -1,8 +1,8 @@
-import { App, Notice, WorkspaceLeaf } from "obsidian";
+import { App, Notice } from "obsidian";
 import * as fs from "fs";
 import * as path from "path";
 import { TERMINAL_PROFILE, TERMINAL_VIEW_TYPE } from "../constants";
-import { vaultBasePath } from "../util/obsidian";
+import { openAssistantLeaf, vaultBasePath } from "../util/obsidian";
 import { Project } from "../model/project";
 import { DEFAULT_SETTINGS } from "../model/settings";
 import { environmentExports } from "../util/environment";
@@ -66,21 +66,6 @@ export async function ensureReady(app: App): Promise<boolean> {
   return false;
 }
 
-// Create a new leaf as a tab in the same group as `sibling`, or null on failure.
-function openTabBeside(app: App, sibling: WorkspaceLeaf): WorkspaceLeaf | null {
-  try {
-    const parent = (sibling as unknown as { parent?: unknown }).parent;
-    if (!parent) return null;
-    const ws = app.workspace as unknown as {
-      createLeafInParent(p: unknown, index: number): WorkspaceLeaf;
-    };
-    const children = (parent as { children?: unknown[] }).children ?? [];
-    return ws.createLeafInParent(parent, children.length);
-  } catch {
-    return null;
-  }
-}
-
 // Open an integrated terminal in `cwd`, running an optional command, tab titled `title`.
 // Reuses the terminal tab group if one is open, else splits below the notes.
 async function spawnTerminal(app: App, cwd: string, title: string, cmd: string | null): Promise<void> {
@@ -95,13 +80,7 @@ async function spawnTerminal(app: App, cwd: string, title: string, cmd: string |
         : { type: "integrated", executable: "/bin/zsh", args: ["-l", "-c", cmd] })
     : (base ?? { type: "integrated", executable: "/bin/zsh", args: ["-l"] });
 
-  // If a terminal is already open, add this one as a tab in its group.
-  // Otherwise open a fresh horizontal split below the notes.
-  const existing = app.workspace.getLeavesOfType(TERMINAL_VIEW_TYPE);
-  let leaf = existing.length
-    ? openTabBeside(app, existing[existing.length - 1])
-    : null;
-  if (!leaf) leaf = app.workspace.getLeaf("split", "horizontal");
+  const leaf = openAssistantLeaf(app);
 
   try {
     await leaf.setViewState({

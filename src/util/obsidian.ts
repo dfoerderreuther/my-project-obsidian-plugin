@@ -1,5 +1,5 @@
-import { App, Notice, TFile, TFolder, normalizePath } from "obsidian";
-import { TERMINAL_VIEW_TYPE } from "../constants";
+import { App, Notice, TFile, TFolder, WorkspaceLeaf, normalizePath } from "obsidian";
+import { COPILOT_CHAT_VIEW_TYPE, TERMINAL_VIEW_TYPE } from "../constants";
 
 // Absolute filesystem path of the vault root.
 export function vaultBasePath(app: App): string {
@@ -18,11 +18,32 @@ export function openExternal(url: string): void {
   (require("electron") as { shell: { openExternal: (u: string) => void } }).shell.openExternal(url);
 }
 
+// Keep assistant tabs together in the lower split, including when chat opened first.
+export function openAssistantLeaf(app: App): WorkspaceLeaf {
+  const existing = app.workspace.getLeavesOfType(TERMINAL_VIEW_TYPE);
+  const siblings = existing.length ? existing : app.workspace.getLeavesOfType(COPILOT_CHAT_VIEW_TYPE);
+  const sibling = siblings[siblings.length - 1];
+  if (sibling) {
+    try {
+      const parent = (sibling as unknown as { parent?: { children?: unknown[] } }).parent;
+      if (parent) {
+        const workspace = app.workspace as unknown as {
+          createLeafInParent(parent: unknown, index: number): WorkspaceLeaf;
+        };
+        return workspace.createLeafInParent(parent, parent.children?.length ?? 0);
+      }
+    } catch {
+      // Fall back to a bottom split if Obsidian cannot reuse the tab group.
+    }
+  }
+  return app.workspace.getLeaf("split", "horizontal");
+}
+
 // Open `file` in a new note tab, beside existing notes — never inside the
-// integrated terminal's group even if it was the most recently focused leaf.
+// assistant group even if it was the most recently focused leaf.
 export function openNoteLeaf(app: App, file: TFile): void {
   const recent = app.workspace.getMostRecentLeaf();
-  const notesGroup = recent && recent.view.getViewType() !== TERMINAL_VIEW_TYPE
+  const notesGroup = recent && ![TERMINAL_VIEW_TYPE, COPILOT_CHAT_VIEW_TYPE].includes(recent.view.getViewType())
     ? recent
     : app.workspace.getLeavesOfType("markdown")[0] ?? null;
   // getLeaf("tab") opens a new tab in whichever group is currently active, so make

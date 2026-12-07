@@ -3,6 +3,8 @@ export interface PluginSettings {
   claudeCodeParameters: string;
   copilotEnabled: boolean;
   copilotParameters: string;
+  copilotChatEnabled: boolean;
+  copilotChatParameters: string;
   environmentVariables: string;
 }
 
@@ -11,5 +13,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   claudeCodeParameters: "--permission-mode auto",
   copilotEnabled: true,
   copilotParameters: "--yolo",
+  copilotChatEnabled: true,
+  copilotChatParameters: "",
   environmentVariables: "",
 };

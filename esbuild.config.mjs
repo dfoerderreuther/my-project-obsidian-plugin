@@ -1,12 +1,15 @@
 import esbuild from "esbuild";
 import process from "process";
 import builtins from "builtin-modules";
+import { licenseNotices } from "./license-notices.mjs";
 
 const prod = process.argv[2] === "production";
 
 const context = await esbuild.context({
   entryPoints: ["src/main.ts"],
   bundle: true,
+  metafile: true,
+  plugins: [licenseNotices],
   external: [
     "obsidian",
     "electron",
