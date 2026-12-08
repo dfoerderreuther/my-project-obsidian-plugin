@@ -24,6 +24,23 @@ const options = {
   environmentVariables: 'COPILOT_HOME="$HOME/.felix/copilot"',
 };
 
+function rendererTimers(t) {
+  let sequence = 0;
+  const timers = new Map();
+  t.after(() => { for (const timer of timers.values()) clearTimeout(timer); });
+  return {
+    setTimeout(callback, milliseconds) {
+      const id = ++sequence;
+      timers.set(id, setTimeout(callback, milliseconds));
+      return id;
+    },
+    clearTimeout(id) {
+      clearTimeout(timers.get(id));
+      timers.delete(id);
+    },
+  };
+}
+
 test("ACP chat streams multiple turns and forwards explicit permission choices", async (t) => {
   const updates = [];
   const prompts = [];
@@ -143,4 +160,126 @@ test("process failure rejects pending requests and releases the ACP process", as
   assert.equal(child.killed, true);
   assert.equal(errors.length, 1);
   assert.match(errors[0].message, /Missing CLI/);
+});
+
+test("ACP exposes model configuration and changes models in the existing session", async (t) => {
+  let currentValue = "first";
+  const requests = [];
+  const models = () => [{
+    id: "session-model", name: "Model", category: "model", type: "select", currentValue,
+    options: [{ group: "available", name: "Available", options: [
+      { value: "first", name: "First model" }, { value: "second", name: "Second model" },
+    ] }],
+  }];
+  const server = acp.agent()
+    .onRequest("initialize", () => ({ protocolVersion: acp.PROTOCOL_VERSION }))
+    .onRequest("session/new", () => ({ sessionId: "model-session", configOptions: models() }))
+    .onRequest("session/set_config_option", ({ params }) => {
+      requests.push(params);
+      assert.equal(params.sessionId, "model-session");
+      assert.equal(params.configId, "session-model");
+      currentValue = params.value;
+      return { configOptions: models() };
+    });
+  const child = fakeProcess(server);
+  const updates = [];
+  const { CopilotChatSession } = await load("src/services/copilotChat.ts");
+  const session = new CopilotChatSession(options, {
+    onUpdate: (update) => updates.push(update), onDisconnect(error) { assert.fail(error.message); },
+    onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+  }, () => child);
+  t.after(() => session.dispose());
+  await session.start();
+  assert.equal(updates.at(-1).configOptions[0].currentValue, "first");
+  await session.setModel("second");
+  assert.equal(updates.at(-1).configOptions[0].currentValue, "second");
+  assert.equal(session.sessionId, "model-session");
+  await assert.rejects(session.setModel("unknown"), /not available/);
+  assert.equal(requests.length, 1);
+});
+
+test("ACP cleanup works when renderer globals return numeric timer IDs", async (t) => {
+  const child = fakeProcess(agent());
+  const { CopilotChatSession } = await load("src/services/copilotChat.ts", {}, rendererTimers(t));
+  const session = new CopilotChatSession(options, {
+    onUpdate() {}, onDisconnect(error) { assert.fail(error.message); },
+    onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+  }, () => child);
+  t.after(() => session.dispose());
+  await session.start();
+  session.dispose();
+  assert.equal(child.killed, true);
+  assert.equal(session.connected, false);
+});
+
+test("renderer cleanup preserves the original ACP startup error", async (t) => {
+  const child = fakeProcess(acp.agent().onRequest("initialize", () => ({
+    protocolVersion: acp.PROTOCOL_VERSION + 1,
+  })));
+  const { CopilotChatSession } = await load("src/services/copilotChat.ts", {}, rendererTimers(t));
+  const session = new CopilotChatSession(options, {
+    onUpdate() {}, onDisconnect(error) { assert.fail(error.message); },
+    onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+  }, () => child);
+  t.after(() => session.dispose());
+  await assert.rejects(session.start(), /Unsupported Copilot ACP version/);
+  assert.equal(child.killed, true);
+  assert.equal(session.connected, false);
+});
+
+test("missing saved sessions recover and accept the new session's discovery updates", async (t) => {
+  for (const legacy of [false, true]) {
+    let reset = 0;
+    let created = 0;
+    const updates = [];
+    const server = acp.agent()
+      .onRequest("initialize", () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: true } }))
+      .onRequest("session/load", ({ params }) => {
+        throw legacy
+          ? acp.RequestError.resourceNotFound(`Session ${params.sessionId} not found`)
+          : acp.RequestError.sessionNotFound(params.sessionId);
+      })
+      .onRequest("session/new", async ({ client }) => {
+        created++;
+        await client.notify("session/update", { sessionId: "fresh-session", update: {
+          sessionUpdate: "available_commands_update", availableCommands: [{ name: "mcp", description: "MCP servers" }],
+        } });
+        return { sessionId: "fresh-session" };
+      });
+    const child = fakeProcess(server);
+    const { CopilotChatSession } = await load("src/services/copilotChat.ts");
+    const session = new CopilotChatSession({ ...options, sessionId: "missing-session" }, {
+      onUpdate: (update) => updates.push(update), onSessionUnavailable() { reset++; },
+      onDisconnect(error) { assert.fail(error.message); },
+      onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+    }, () => child);
+    t.after(() => session.dispose());
+    await session.start();
+    assert.equal(session.connected, true);
+    assert.equal(session.sessionId, "fresh-session");
+    assert.equal(reset, 1);
+    assert.equal(created, 1);
+    assert.equal(updates.at(-1).availableCommands[0].name, "mcp");
+    session.dispose();
+  }
+});
+
+test("other restoration failures do not discard the saved conversation", async (t) => {
+  let created = 0;
+  let reset = 0;
+  const server = acp.agent()
+    .onRequest("initialize", () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: true } }))
+    .onRequest("session/load", () => { throw acp.RequestError.resourceNotFound("missing-config-file"); })
+    .onRequest("session/new", () => { created++; return { sessionId: "unexpected" }; });
+  const child = fakeProcess(server);
+  const { CopilotChatSession } = await load("src/services/copilotChat.ts");
+  const session = new CopilotChatSession({ ...options, sessionId: "saved-session" }, {
+    onUpdate() {}, onSessionUnavailable() { reset++; }, onDisconnect(error) { assert.fail(error.message); },
+    onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+  }, () => child);
+  t.after(() => session.dispose());
+  await assert.rejects(session.start(), /missing-config-file/);
+  assert.equal(created, 0);
+  assert.equal(reset, 0);
+  assert.equal(child.killed, true);
 });

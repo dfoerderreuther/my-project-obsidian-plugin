@@ -1,11 +1,13 @@
 import { createContext, useContext, useDeferredValue, useEffect, useRef, useSyncExternalStore } from "react";
 import {
-  ActionBarPrimitive, AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive,
+  ActionBarPrimitive, AssistantRuntimeProvider, MessagePrimitive,
   ThreadPrimitive, useExternalStoreRuntime,
   type TextMessagePartProps, type ToolCallMessagePartProps, type ThreadMessageLike,
 } from "@assistant-ui/react";
 import { App, Component, MarkdownRenderer } from "obsidian";
 import { CopilotConversation, ConversationState } from "../services/copilotConversation";
+import { CopilotComposer } from "./CopilotComposer";
+import { CopilotWelcome } from "./CopilotWelcome";
 
 const ChatContext = createContext<{ app: App; state: ConversationState }>(null!);
 const convertMessage = (message: ThreadMessageLike) => message;
@@ -83,24 +85,15 @@ export function CopilotChat({ conversation, app }: { conversation: CopilotConver
       <ThreadPrimitive.Root className="mpp-chat-thread">
         <header className="mpp-chat-header">
           <div><h2>Copilot</h2><div className="mpp-chat-project">{state.project?.frontmatter.title ?? "Choose a project from My Project Panel"}</div></div>
-          <button className="mpp-chat-reset" disabled={state.running || !state.project} onClick={() => conversation.reset()}>New chat</button>
+          <button className="mpp-chat-reset" disabled={state.running || state.configuring || !state.project} onClick={() => conversation.reset()}>New chat</button>
         </header>
         <ThreadPrimitive.Viewport className="mpp-chat-messages">
-          {!state.messages.length && <div className="mpp-chat-welcome">Ask about this project or work on its files. Copilot uses your local CLI sign-in and configuration.</div>}
+          {state.notice && <div className="mpp-chat-notice" role="status">{state.notice}</div>}
+          {!state.messages.length && <CopilotWelcome project={state.project} />}
           <ThreadPrimitive.Messages>{({ message }) => message.role === "user" ? <UserMessage /> : <AssistantMessage />}</ThreadPrimitive.Messages>
           <ThreadPrimitive.ScrollToBottom className="mpp-chat-latest" aria-label="Scroll to latest message">Latest</ThreadPrimitive.ScrollToBottom>
         </ThreadPrimitive.Viewport>
-        <ComposerPrimitive.Root className="mpp-chat-composer">
-          {state.error && <div className="mpp-chat-error" role="alert">{state.error}</div>}
-          <div className="mpp-chat-status" role="status">{!state.enabled ? "Copilot chat is disabled in settings." : state.status}</div>
-          <ComposerPrimitive.Input className="mpp-chat-input" placeholder="Message Copilot..." aria-label="Message Copilot" rows={3} />
-          <div className="mpp-chat-compose-actions">
-            <span className="mpp-chat-hint">Enter to send, Shift+Enter for a new line</span>
-            {state.running
-              ? <ComposerPrimitive.Cancel disabled={state.status === "Stopping..."}>Stop</ComposerPrimitive.Cancel>
-              : <ComposerPrimitive.Send className="mod-cta">Send</ComposerPrimitive.Send>}
-          </div>
-        </ComposerPrimitive.Root>
+        <CopilotComposer conversation={conversation} state={state} />
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   </ChatContext.Provider>;

@@ -39,19 +39,19 @@ export class CopilotChatView extends ItemView {
 
   getState(): Record<string, unknown> { return this.conversation.getState(); }
 
-  async setState(state: { projectPath?: string; sessionId?: string }, result: ViewStateResult): Promise<void> {
+  async setState(state: { projectPath?: string; sessionId?: string; hasHistory?: boolean }, result: ViewStateResult): Promise<void> {
     if (typeof state.projectPath === "string") {
       const file = this.app.vault.getAbstractFileByPath(state.projectPath);
       if (file instanceof TFile) {
         const project = await load(this.app, file);
-        if (project) this.showProject(project, typeof state.sessionId === "string" ? state.sessionId : undefined);
+        if (project) this.showProject(project, typeof state.sessionId === "string" ? state.sessionId : undefined, state.hasHistory === true);
       }
     }
     await super.setState(state, result);
   }
 
-  showProject(project: Project, sessionId?: string): void {
-    this.conversation.showProject(project, sessionId);
+  showProject(project: Project, sessionId?: string, hasHistory = false): void {
+    this.conversation.showProject(project, sessionId, hasHistory);
     this.contentEl.querySelector("textarea")?.focus();
   }
 

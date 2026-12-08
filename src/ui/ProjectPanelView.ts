@@ -28,6 +28,7 @@ interface Tab {
 export class ProjectPanelView extends ItemView {
   private project: Project | null = null;
   private activeTabLabel: string | null = null; // remembered tab across reloads
+  private activeSharePath: string | null = null;
   private watcher = new DirWatcher(() => void this.reload());
 
   constructor(
@@ -96,6 +97,7 @@ export class ProjectPanelView extends ItemView {
   private async loadFile(projectFile: TFile) {
     const project = await load(this.app, projectFile);
     if (!project) { this.renderEmpty("_PROJECT.md missing frontmatter"); return; }
+    if (this.project?.file.path !== project.file.path) this.activeSharePath = null;
     this.project = project;
     this.renderProject();
   }
@@ -171,7 +173,6 @@ export class ProjectPanelView extends ItemView {
         : undefined,
     });
 
-    // Tabs: Notes, Links, then writable (RW/W) paths, then read-only (R).
     const ordered: string[] = [];
     for (const p of [...project.reads, ...project.writes]) if (!ordered.includes(p)) ordered.push(p);
 
@@ -180,6 +181,7 @@ export class ProjectPanelView extends ItemView {
       newestFirst: true, isNotes: true,
     }];
     tabs.push({ label: "Links", links: project.links });
+    tabs.push({ label: "Files" });
     const pathTabs: Tab[] = ordered.map((p) => ({
       label: path.basename(p),
       access: (project.reads.includes(p) ? "R" : "") + (project.writes.includes(p) ? "W" : ""),
@@ -188,7 +190,6 @@ export class ProjectPanelView extends ItemView {
     // Writable first (W in access), read-only last.
     const rank = (a: string) => (a.includes("W") ? 0 : 1);
     pathTabs.sort((a, b) => rank(a.access ?? "") - rank(b.access ?? "") || a.label.localeCompare(b.label));
-    tabs.push(...pathTabs);
 
     const tabBar = contentEl.createDiv("mpp-tabs");
     const body   = contentEl.createDiv("mpp-tab-body");
@@ -202,19 +203,20 @@ export class ProjectPanelView extends ItemView {
       this.activeTabLabel = label;
       for (const [l, b] of btns) b.toggleClass("is-active", l === label);
       body.empty();
+      body.classList.remove("mpp-files-body");
       const tab = tabs.find((t) => t.label === label);
-      if (tab) this.renderTabBody(body, tab);
+      if (tab?.label === "Files") this.renderFilesBody(body, pathTabs);
+      else if (tab) this.renderTabBody(body, tab);
     };
 
     for (const tab of tabs) {
       const btn = tabBar.createDiv({ cls: "mpp-tab", attr: { title: tab.fsPath ?? tab.label } });
-      // Leading marker: Notes → book, Links → link, file tabs → R/W badge.
       if (tab.isNotes) {
         setAntIcon(btn.createSpan({ cls: "mpp-tab-icon" }), "book");
       } else if (tab.links) {
         setAntIcon(btn.createSpan({ cls: "mpp-tab-icon" }), "link");
-      } else if (tab.access) {
-        btn.createSpan({ text: tab.access, cls: `mpp-access mpp-access-${tab.access.toLowerCase()}` });
+      } else {
+        setAntIcon(btn.createSpan({ cls: "mpp-tab-icon" }), "folderOpen");
       }
       btn.createSpan({ text: tab.label, cls: "mpp-tab-label" });
       btns.set(tab.label, btn);
@@ -225,6 +227,40 @@ export class ProjectPanelView extends ItemView {
 
     // Watch the vault notes dir + every external path for changes.
     this.watcher.watch([project.absDir, ...ordered]);
+  }
+
+  private renderFilesBody(body: HTMLElement, shares: Tab[]) {
+    body.classList.add("mpp-files-body");
+    if (!shares.length) {
+      body.createEl("p", { text: "No file shares configured.", cls: "mpp-empty" });
+      return;
+    }
+
+    const shareBar = body.createDiv({ cls: "mpp-file-shares", attr: { "aria-label": "File shares" } });
+    const folder = body.createDiv("mpp-file-share-content");
+    const buttons = new Map<string, HTMLButtonElement>();
+    const show = (share: Tab) => {
+      this.activeSharePath = share.fsPath!;
+      for (const [fsPath, button] of buttons) {
+        const selected = fsPath === share.fsPath;
+        button.toggleClass("is-active", selected);
+        button.setAttribute("aria-pressed", String(selected));
+      }
+      folder.empty();
+      this.renderTabBody(folder, share);
+    };
+
+    for (const share of shares) {
+      const button = shareBar.createEl("button", {
+        cls: "mpp-file-share",
+        attr: { title: share.fsPath!, type: "button", "aria-pressed": "false" },
+      });
+      button.createSpan({ text: share.access, cls: `mpp-access mpp-access-${share.access!.toLowerCase()}` });
+      button.createSpan({ text: share.label, cls: "mpp-file-share-label" });
+      buttons.set(share.fsPath!, button);
+      button.addEventListener("click", () => show(share));
+    }
+    show(shares.find((share) => share.fsPath === this.activeSharePath) ?? shares[0]);
   }
 
   private renderTabBody(body: HTMLElement, tab: Tab) {

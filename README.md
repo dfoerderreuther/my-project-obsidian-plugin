@@ -15,7 +15,7 @@ Each project folder holds a `_PROJECT.md` describing the project (title, links, 
 ### Panel features
 
 - Project switcher (all `_PROJECT.md` in the vault, by title).
-- Tabs: **Notes**, **Links**, then one tab per external path (writable first, read-only last, each marked R/W/RW).
+- Horizontal tabs: **Notes**, **Links**, and **Files**. Files contains a vertical list of external shares (writable first, read-only last, each marked R/W/RW), with the first selected initially and its folder contents below. Share selection is preserved across reloads.
 - Native Obsidian file tree per folder; `.md` opens in Obsidian, other files open in their default app.
 - Per-folder **Finder** and **Terminal** buttons.
 - Create notes (date-prefixed) and add/remove links inline.
@@ -39,7 +39,15 @@ These settings are stored in plain text in `.obsidian/plugins/my-project-panel/d
 
 Click **Copilot** in a project panel to open or focus its chat tab in the lower panel alongside terminal tabs. If no assistant tabs are open, the plugin creates a split below the notes. Each project has a separate conversation. Send with Enter, use Shift+Enter for a new line, and click **Stop** to cancel a turn. Tool activity appears in expandable cards. Permission requests show the choices supplied by Copilot and wait for your decision.
 
-**New chat** starts a fresh conversation. The session ID is saved with the Obsidian workspace layout; a restored tab reloads its conversation from the CLI when you next send a message. Closing the tab or unloading the plugin stops its Copilot process and cancels pending approval prompts. Chat supports text prompts; attachments and structured question forms are not included.
+The welcome panel shows the project name and context locations, ordered Notes, Write folders, then Read folders. GitHub Copilot uses Notes for new notes and the first Write folder for new documents. Read folders provide reference material. The Files column lists immediate files and subfolders (marked with `/`), with a 150-character preview followed by `... (count)` when shortened. The count includes visible files only, excluding subfolder contents, hidden entries, and temporary Office files. Unreadable folders are identified.
+
+Type **/** to browse Copilot's available commands and skills, including plugin-qualified skill names. Filter by typing, navigate with Up/Down, and accept with Tab or Enter. Escape dismisses suggestions. Accepting a suggestion fills the composer; it does not send the message.
+
+Type **/mcp** to browse configured MCP servers, with their source and enabled/disabled state. Selecting a server fills `/mcp show <name>`; `/mcp list` lists all servers when sent. This catalog comes from `copilot mcp list --json` in the project directory with the shared environment variables. It describes configured servers, including disabled entries, and does not expose server credentials or tool connection status.
+
+The **model selector** uses the models advertised by the current Copilot session. Focusing the composer or clicking **Load models** connects without sending a model prompt. Switching models keeps the conversation and draft; unavailable choices and failed changes show an error. Model changes apply to the conversation and leave the CLI's default model unchanged.
+
+**New chat** starts a fresh conversation. The session ID and whether it has conversation history are saved with the Obsidian workspace layout; a restored tab reloads its conversation when the composer connects or you send a message. If Copilot reports that the saved session no longer exists, the plugin starts a fresh session and replaces the saved ID. A history-unavailable notice appears only when the saved chat had history or Copilot replayed messages before recovery; empty chats recover silently. Other connection errors remain visible. Closing the tab or unloading the plugin stops its Copilot process and cancels pending approval prompts and MCP catalog queries. Chat supports text prompts; attachments and structured question forms are not included.
 
 The interface uses [assistant-ui](https://github.com/assistant-ui/assistant-ui) (MIT) for its chat components and external-store runtime. Markdown uses Obsidian's renderer, including note links and code formatting. There is no assistant-ui hosted-service dependency.
 

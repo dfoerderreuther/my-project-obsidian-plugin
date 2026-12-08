@@ -18,29 +18,77 @@ dom.window.HTMLElement.prototype.scrollIntoView = function() {};
 dom.window.HTMLElement.prototype.empty = function() { this.replaceChildren(); };
 
 class Component { load() {} unload() {} }
-const project = { file: { path: "example/_PROJECT.md" }, absDir: "/projects/example", frontmatter: { title: "Example" } };
+class TFile {}
+const project = {
+  file: { path: "example/_PROJECT.md" }, absDir: "/projects/example", vaultRelDir: "example",
+  frontmatter: { title: "Example" },
+  writes: ["/deliverables/primary", "/deliverables/secondary"], reads: ["/references/first", "/references/second"],
+};
 const settings = { copilotChatEnabled: true, copilotChatParameters: "--agent felix", environmentVariables: "" };
 
-async function createView(server, overrides = {}, sessionId) {
+async function createView(server, overrides = {}, sessionId, catalog, hasHistory = false, context = {}) {
   const child = fakeAcpProcess(server);
+  const children = [child];
+  const catalogCalls = [];
+  let spawned = false;
   const { CopilotChatView } = await load("src/ui/CopilotChatView.ts", {
     obsidian: {
       Component,
+      TFile,
       ItemView: class {
         constructor(leaf) {
           this.app = leaf.app;
           this.contentEl = document.body.appendChild(document.createElement("div"));
           this.contentEl.className = "view-content";
         }
+        async setState() {}
       },
       MarkdownRenderer: { async render(app, text, el) { el.textContent = text; } },
     },
-    child_process: { spawn: () => child },
+    fs: { promises: { readdir: context.readdir ?? (async () => []) } },
+    child_process: {
+      spawn: () => {
+        if (!spawned) { spawned = true; return child; }
+        const next = fakeAcpProcess(server);
+        children.push(next);
+        return next;
+      },
+      execFile: (shell, args, options, callback) => {
+        catalogCalls.push({ shell, args, options });
+        if (catalog) return catalog(shell, args, options, callback);
+        queueMicrotask(() => callback(null, JSON.stringify({ mcpServers: {} })));
+      },
+    },
   }, { window: dom.window, document: dom.window.document });
   const config = { ...settings, ...overrides };
-  const view = new CopilotChatView({ app: { workspace: { requestSaveLayout() {} } } }, config);
-  await act(async () => { await view.onOpen(); view.showProject(project, sessionId); });
-  return { view, child, config };
+  const selectedProject = context.project ?? project;
+  const file = Object.assign(new TFile(), selectedProject.file, { parent: { path: selectedProject.vaultRelDir } });
+  const savedStates = [];
+  const view = new CopilotChatView({ app: {
+    workspace: { requestSaveLayout() { savedStates.push(view.getState()); } },
+    vault: { adapter: { basePath: "/projects" }, getAbstractFileByPath: (path) => path === file.path ? file : null },
+    metadataCache: { getFileCache: () => ({ frontmatter: {
+      ...selectedProject.frontmatter, read_paths: selectedProject.reads, write_paths: selectedProject.writes,
+    } }) },
+  } }, config);
+  await act(async () => {
+    await view.onOpen();
+    if (context.state) await view.setState(context.state, {});
+    else view.showProject(selectedProject, sessionId, hasHistory);
+  });
+  return { view, child, children, config, catalogCalls, savedStates };
+}
+
+function cleanupView(t, { view, children }) {
+  t.after(() => act(async () => {
+    await view.onClose();
+    view.contentEl.remove();
+    for (const child of children) if (!child.killed) child.kill();
+  }));
+}
+
+function fileEntry(name, directory = false) {
+  return { name, isFile: () => !directory, isDirectory: () => directory };
 }
 
 function agent() {
@@ -61,6 +109,22 @@ function waitFor(conversation, predicate) {
 
 function button(view, text) {
   return [...view.contentEl.querySelectorAll("button")].find((item) => item.textContent === text);
+}
+
+async function type(view, text) {
+  const input = view.contentEl.querySelector("textarea");
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, text);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  return input;
+}
+
+async function key(input, value) {
+  await act(async () => {
+    input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+  });
 }
 
 test("assistant-ui sends composer messages, shows tool approvals, and avoids duplicate echoed prompts", async (t) => {
@@ -85,7 +149,7 @@ test("assistant-ui sends composer messages, shows tool approvals, and avoids dup
     assert.equal(permission.outcome.optionId, "reject");
     return { stopReason: "end_turn" };
   });
-  const { view } = await createView(server);
+  const { view, savedStates } = await createView(server);
   t.after(() => act(async () => { await view.onClose(); view.contentEl.remove(); }));
   assert.ok(view.contentEl.classList.contains("view-content"));
   const input = view.contentEl.querySelector("textarea");
@@ -109,6 +173,8 @@ test("assistant-ui sends composer messages, shows tool approvals, and avoids dup
   assert.equal(view.contentEl.querySelectorAll(".mpp-chat-user").length, 1);
   assert.equal(view.contentEl.querySelector(".mpp-chat-markdown").textContent, "Working on the note.");
   assert.equal(view.getState().sessionId, "chat-session");
+  assert.equal(view.getState().hasHistory, true);
+  assert.ok(savedStates.some((state) => state.hasHistory));
   assert.ok(button(view, "Copy"));
 });
 
@@ -176,6 +242,7 @@ test("assistant-ui restores ACP history and starts a fresh conversation with New
   await act(async () => { button(view, "New chat").click(); });
   assert.equal(view.conversation.getSnapshot().messages.length, 0);
   assert.equal(view.getState().sessionId, undefined);
+  assert.equal(view.getState().hasHistory, false);
   assert.equal(child.killed, true);
 });
 
@@ -227,6 +294,7 @@ test("switching projects cancels pending permissions and ignores the previous tu
   await act(async () => {
     view.showProject({ ...project, file: { path: "other/_PROJECT.md" }, absDir: "/projects/other" });
     await sending;
+    await waitFor(view.conversation, (state) => state.connected && !state.connecting);
   });
   const state = view.conversation.getSnapshot();
   assert.equal(state.project.file.path, "other/_PROJECT.md");
@@ -235,6 +303,283 @@ test("switching projects cancels pending permissions and ignores the previous tu
   assert.equal(state.running, false);
   assert.equal(state.error, null);
   assert.equal(state.status, "Ready");
-  assert.equal(view.getState().sessionId, undefined);
+  assert.equal(view.getState().sessionId, "chat-session");
   assert.equal(child.killed, true);
+});
+
+test("slash completion loads live skills, accepts keyboard choices, and does not submit on completion", async (t) => {
+  const prompts = [];
+  const server = acp.agent()
+    .onRequest("initialize", () => ({ protocolVersion: acp.PROTOCOL_VERSION }))
+    .onRequest("session/new", async ({ client }) => {
+      await client.notify("session/update", { sessionId: "chat-session", update: {
+        sessionUpdate: "available_commands_update", availableCommands: [
+          { name: "mcp", description: "Manage MCP servers" },
+          { name: "plugin:deploy", description: "Deploy the project", input: { hint: "target" } },
+          { name: "plan", description: "Plan work" },
+        ],
+      } });
+      return { sessionId: "chat-session" };
+    })
+    .onRequest("session/prompt", ({ params }) => { prompts.push(params.prompt[0].text); return { stopReason: "end_turn" }; });
+  const { view, catalogCalls } = await createView(server, {}, undefined, (shell, args, options, callback) => {
+    queueMicrotask(() => callback(null, JSON.stringify({ mcpServers: {
+      alpha: { source: "user", enabled: true },
+      beta: { source: "plugin", enabled: false },
+    } })));
+  });
+  t.after(() => act(async () => { await view.onClose(); view.contentEl.remove(); }));
+  const input = await type(view, "/");
+  await act(async () => { await waitFor(view.conversation, (state) => state.connected); });
+  assert.equal(view.contentEl.querySelectorAll('[role="option"]').length, 3);
+  assert.equal(view.conversation.getSnapshot().messages.length, 0);
+  await key(input, "Enter");
+  assert.equal(input.value, "/mcp ");
+  await act(async () => { await waitFor(view.conversation, (state) => state.mcpLoaded); });
+  assert.equal(catalogCalls.length, 1);
+  assert.ok(view.contentEl.querySelector('[aria-label="MCP servers"]').textContent.includes("beta"));
+  assert.ok(view.contentEl.querySelector('[aria-label="MCP servers"]').textContent.includes("Disabled"));
+  await key(input, "ArrowDown");
+  await key(input, "Tab");
+  assert.equal(input.value, "/mcp show alpha ");
+  assert.equal(prompts.length, 0);
+  await type(view, "/deploy");
+  assert.equal(view.contentEl.querySelector('[role="option"] strong').textContent, "/plugin:deploy");
+  await key(input, "Escape");
+  assert.equal(view.contentEl.querySelector('[role="listbox"]'), null);
+  await type(view, "/deplo");
+  await key(input, "Tab");
+  assert.equal(input.value, "/plugin:deploy ");
+  assert.equal(prompts.length, 0);
+  await type(view, "/plugin:deploy staging");
+  await act(async () => {
+    button(view, "Send").click();
+    await waitFor(view.conversation, (state) => !state.running);
+  });
+  assert.deepEqual(prompts, ["/plugin:deploy staging"]);
+});
+
+test("model selection applies confirmed session values, preserves the draft, and reports rejection", async (t) => {
+  let currentValue = "first";
+  let release;
+  let started;
+  let reject = false;
+  const changing = new Promise((resolve) => { started = resolve; });
+  const prompts = [];
+  const configOptions = () => [{
+    id: "model", name: "Model", category: "model", type: "select", currentValue,
+    options: [{ value: "first", name: "First model" }, { value: "second", name: "Second model" }],
+  }];
+  const server = acp.agent()
+    .onRequest("initialize", () => ({ protocolVersion: acp.PROTOCOL_VERSION }))
+    .onRequest("session/new", () => ({ sessionId: "chat-session", configOptions: configOptions() }))
+    .onRequest("session/set_config_option", async ({ params }) => {
+      if (reject) throw acp.RequestError.invalidParams(undefined, "Model cannot be selected");
+      started();
+      await new Promise((resolve) => { release = resolve; });
+      currentValue = params.value;
+      return { configOptions: configOptions() };
+    })
+    .onRequest("session/prompt", ({ params }) => {
+      prompts.push({ text: params.prompt[0].text, model: currentValue });
+      return { stopReason: "end_turn" };
+    });
+  const { view } = await createView(server);
+  t.after(() => act(async () => { release?.(); await view.onClose(); view.contentEl.remove(); }));
+  const input = await type(view, "Keep this draft");
+  await act(async () => { await waitFor(view.conversation, (state) => state.connected); });
+  const select = view.contentEl.querySelector('[aria-label="Copilot model"]');
+  assert.equal(select.value, "first");
+  await act(async () => {
+    select.value = "second";
+    select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await changing;
+  });
+  assert.equal(button(view, "Send").disabled, true);
+  assert.equal(button(view, "New chat").disabled, true);
+  await act(async () => { await view.conversation.send("Do not send during model change"); });
+  assert.equal(prompts.length, 0);
+  await act(async () => { release(); await waitFor(view.conversation, (state) => !state.configuring); });
+  assert.equal(select.value, "second");
+  assert.equal(input.value, "Keep this draft");
+  await act(async () => {
+    button(view, "Send").click();
+    await waitFor(view.conversation, (state) => !state.running);
+  });
+  assert.deepEqual(prompts, [{ text: "Keep this draft", model: "second" }]);
+  reject = true;
+  await act(async () => {
+    select.value = "first";
+    select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await waitFor(view.conversation, (state) => !state.configuring);
+  });
+  assert.equal(select.value, "second");
+  assert.match(view.contentEl.querySelector(".mpp-chat-error").textContent, /Model cannot be selected/);
+  assert.equal(view.getState().sessionId, "chat-session");
+});
+
+test("closing chat aborts MCP discovery and ignores its late catalog result", async () => {
+  let callback;
+  let signal;
+  const { view } = await createView(agent(), {}, undefined, (shell, args, options, finish) => {
+    signal = options.signal;
+    callback = finish;
+  });
+  await type(view, "/mcp");
+  assert.equal(view.conversation.getSnapshot().mcpLoading, true);
+  await act(async () => { await view.onClose(); });
+  assert.equal(signal.aborted, true);
+  await act(async () => {
+    callback(null, JSON.stringify({ mcpServers: { late: { enabled: true } } }));
+    await Promise.resolve();
+  });
+  assert.equal(view.conversation.getSnapshot().mcpServers.length, 0);
+  view.contentEl.remove();
+});
+
+test("an unavailable restored session clears partial history and saves a fresh working chat", async (t) => {
+  let loads = 0;
+  let created = 0;
+  const prompts = [];
+  const server = acp.agent()
+    .onRequest("initialize", () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: true } }))
+    .onRequest("session/load", async ({ params, client }) => {
+      loads++;
+      await client.notify("session/update", { sessionId: params.sessionId, update: {
+        sessionUpdate: "user_message_chunk", content: { type: "text", text: "Partial old history" },
+      } });
+      throw acp.RequestError.resourceNotFound(`Session ${params.sessionId} not found`);
+    })
+    .onRequest("session/new", async ({ client }) => {
+      created++;
+      await client.notify("session/update", { sessionId: "fresh-session", update: {
+        sessionUpdate: "available_commands_update", availableCommands: [{ name: "mcp", description: "MCP servers" }],
+      } });
+      return { sessionId: "fresh-session", configOptions: [{
+        id: "model", name: "Model", category: "model", type: "select", currentValue: "auto",
+        options: [{ value: "auto", name: "Auto" }],
+      }] };
+    })
+    .onRequest("session/prompt", ({ params }) => {
+      prompts.push(params.prompt[0].text);
+      assert.equal(params.sessionId, "fresh-session");
+      return { stopReason: "end_turn" };
+    });
+  const { view } = await createView(server, {}, "missing-session");
+  t.after(() => act(async () => { await view.onClose(); view.contentEl.remove(); }));
+  await act(async () => { await view.conversation.prepare(); });
+  assert.equal(view.conversation.getSnapshot().messages.length, 0);
+  assert.equal(view.conversation.getSnapshot().error, null);
+  assert.equal(view.getState().sessionId, "fresh-session");
+  assert.match(view.contentEl.querySelector(".mpp-chat-notice").textContent, /previous conversation is unavailable/);
+  assert.equal(view.contentEl.querySelector('[aria-label="Copilot model"]').value, "auto");
+  assert.equal(view.conversation.getSnapshot().commands[0].name, "mcp");
+  await act(async () => { await view.conversation.send("Fresh prompt"); });
+  assert.deepEqual(prompts, ["Fresh prompt"]);
+  assert.equal(loads, 1);
+  assert.equal(created, 1);
+  assert.equal(view.conversation.getSnapshot().messages.length, 1);
+  await act(async () => { button(view, "New chat").click(); });
+  assert.equal(view.conversation.getSnapshot().notice, null);
+});
+
+test("project welcome orders context folders and shows immediate entries with file counts", async (t) => {
+  const calls = [];
+  const fixture = await createView(agent(), {}, undefined, undefined, false, {
+    readdir: async (folder, options) => {
+      calls.push(folder);
+      assert.equal(options.withFileTypes, true);
+      return folder === project.absDir ? [fileEntry("note.md"), fileEntry("references", true)] : [];
+    },
+  });
+  cleanupView(t, fixture);
+  const { view } = fixture;
+  const welcome = view.contentEl.querySelector(".mpp-chat-welcome");
+  assert.match(welcome.textContent, /You're working on Example/);
+  assert.match(welcome.textContent, /GitHub Copilot uses this project's Obsidian Notes folder for new notes and the first Write folder for new documents/);
+  assert.match(welcome.textContent, /Read folders provide reference material/);
+  assert.deepEqual([...welcome.querySelectorAll("thead th")].map((cell) => cell.textContent), ["Context", "Location", "Files"]);
+  const rows = [...welcome.querySelectorAll("tbody tr")];
+  assert.deepEqual(rows.map((row) => row.cells[0].textContent), ["Notes", "Write", "Write", "Read", "Read"]);
+  assert.deepEqual(rows.map((row) => row.querySelector("code").textContent), [project.absDir, ...project.writes, ...project.reads]);
+  assert.equal(rows[0].cells[2].textContent, "references/, note.md (1)");
+  assert.match(rows[0].cells[2].title, /1 file, 1 subfolder/);
+  assert.equal(welcome.querySelectorAll(".mpp-chat-document-target").length, 1);
+  assert.ok(rows[1].querySelector(".mpp-chat-document-target"));
+  assert.equal(calls.length, 5);
+});
+
+test("project welcome distinguishes unconfigured locations from unreadable folders", async (t) => {
+  const fixture = await createView(agent(), {}, undefined, undefined, false, {
+    project: { ...project, writes: [], reads: [] },
+    readdir: async () => { throw new Error("Permission denied"); },
+  });
+  cleanupView(t, fixture);
+  const welcome = fixture.view.contentEl.querySelector(".mpp-chat-welcome");
+  assert.match(welcome.textContent, /No Write folder is configured/);
+  assert.doesNotMatch(welcome.textContent, /Read folders provide reference material/);
+  const rows = [...welcome.querySelectorAll("tbody tr")];
+  assert.equal(rows[0].cells[2].textContent, "Cannot read folder");
+  assert.deepEqual(rows.slice(1).map((row) => row.cells[1].textContent), ["Not configured", "Not configured"]);
+  assert.equal(welcome.querySelector(".mpp-chat-document-target"), null);
+});
+
+test("project welcome shares folder reads and ignores late results from a previous project", async (t) => {
+  let release;
+  let sharedReads = 0;
+  const shared = project.reads[0];
+  const fixture = await createView(agent(), {}, undefined, undefined, false, {
+    project: { ...project, writes: [...project.writes, shared] },
+    readdir: async (folder) => {
+      if (folder !== shared) return [];
+      if (sharedReads++ === 0) return new Promise((resolve) => { release = resolve; });
+      return [fileEntry("current.md")];
+    },
+  });
+  cleanupView(t, fixture);
+  const { view } = fixture;
+  const sharedCells = () => [...view.contentEl.querySelectorAll("tbody tr")]
+    .filter((row) => row.querySelector("code")?.textContent === shared).map((row) => row.cells[2].textContent);
+  assert.equal(sharedReads, 1);
+  assert.deepEqual(sharedCells(), ["Loading...", "Loading..."]);
+  await act(async () => { view.showProject({
+    ...project, file: { path: "other/_PROJECT.md" }, absDir: "/projects/other",
+    frontmatter: { title: "Other" },
+  }); });
+  assert.deepEqual(sharedCells(), ["current.md (1)"]);
+  await act(async () => { release([fileEntry("outdated.md")]); await Promise.resolve(); });
+  assert.deepEqual(sharedCells(), ["current.md (1)"]);
+});
+
+for (const hasHistory of [false, true]) {
+  test(`missing saved ${hasHistory ? "nonempty" : "empty"} chat ${hasHistory ? "shows" : "suppresses"} the history notice`, async (t) => {
+    const server = agent().onRequest("session/load", ({ params }) => {
+      throw acp.RequestError.sessionNotFound(params.sessionId);
+    });
+    const fixture = await createView(server, {}, "missing-session", undefined, hasHistory);
+    cleanupView(t, fixture);
+    const { view } = fixture;
+    assert.equal(view.getState().hasHistory, hasHistory);
+    await act(async () => { await view.conversation.prepare(); });
+    assert.equal(view.getState().sessionId, "chat-session");
+    assert.equal(view.getState().hasHistory, false);
+    assert.equal(view.conversation.getSnapshot().error, null);
+    assert.equal(!!view.contentEl.querySelector(".mpp-chat-notice"), hasHistory);
+  });
+}
+
+test("workspace restoration preserves known history until New chat clears it", async (t) => {
+  const server = agent().onRequest("session/load", () => ({}));
+  const fixture = await createView(server, {}, undefined, undefined, false, {
+    state: { projectPath: project.file.path, sessionId: "saved-session", hasHistory: true },
+  });
+  cleanupView(t, fixture);
+  const { view, savedStates } = fixture;
+  assert.equal(view.getState().hasHistory, true);
+  await act(async () => { await view.conversation.prepare(); });
+  assert.equal(view.getState().sessionId, "saved-session");
+  assert.equal(savedStates.at(-1).hasHistory, true);
+  await act(async () => { button(view, "New chat").click(); });
+  assert.equal(view.getState().hasHistory, false);
+  assert.equal(savedStates.at(-1).hasHistory, false);
 });

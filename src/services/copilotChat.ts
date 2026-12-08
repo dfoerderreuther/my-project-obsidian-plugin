@@ -1,5 +1,6 @@
 import { ChildProcessWithoutNullStreams, spawn } from "child_process";
 import { Readable, Writable } from "stream";
+import { clearTimeout, setTimeout } from "timers";
 import * as acp from "@agentclientprotocol/sdk";
 import { environmentExports } from "../util/environment";
 
@@ -14,6 +15,7 @@ export interface CopilotChatCallbacks {
   onUpdate(update: acp.SessionUpdate): void;
   onPermission(request: acp.RequestPermissionRequest, signal: AbortSignal): Promise<acp.RequestPermissionResponse>;
   onDisconnect(error: Error): void;
+  onSessionUnavailable?(): void;
 }
 
 export class CopilotChatSession {
@@ -27,6 +29,8 @@ export class CopilotChatSession {
   private stderr = "";
   private permissions = new Set<AbortController>();
   private cancelTimer: ReturnType<typeof setTimeout> | null = null;
+  private configOptions: acp.SessionConfigOption[] = [];
+  private historyUnavailable = false;
 
   constructor(
     private options: CopilotChatOptions,
@@ -63,8 +67,11 @@ export class CopilotChatSession {
 
       const client = acp.client({ name: "my-project-panel" })
         .onNotification("session/update", ({ params }) => {
-          const expectedSession = this.sessionId ?? this.options.sessionId;
+          const expectedSession = this.sessionId ?? (this.historyUnavailable ? undefined : this.options.sessionId);
           if (!this.disposed && (!expectedSession || params.sessionId === expectedSession)) {
+            if (params.update.sessionUpdate === "config_option_update") {
+              this.configOptions = params.update.configOptions;
+            }
             this.callbacks.onUpdate(params.update);
           }
         })
@@ -92,20 +99,62 @@ export class CopilotChatSession {
         if (!initialized.agentCapabilities?.loadSession) {
           throw new Error("This Copilot version cannot restore the conversation. Use New chat.");
         }
-        await this.withTimeout(connection.agent.request("session/load", {
-          sessionId: this.options.sessionId, cwd: this.options.cwd, mcpServers: [],
-        }), 90000);
-        this.sessionId = this.options.sessionId;
-      } else {
+        try {
+          const session = await this.withTimeout(connection.agent.request("session/load", {
+            sessionId: this.options.sessionId, cwd: this.options.cwd, mcpServers: [],
+          }), 90000);
+          this.sessionId = this.options.sessionId;
+          if (session.configOptions) this.updateConfig(session.configOptions);
+        } catch (error) {
+          if (!this.isMissingSession(error, this.options.sessionId)) throw error;
+          this.historyUnavailable = true;
+          this.configOptions = [];
+          this.abortPermissions();
+          this.callbacks.onSessionUnavailable?.();
+        }
+      }
+      if (!this.sessionId) {
         const session = await this.withTimeout(connection.agent.request("session/new", {
           cwd: this.options.cwd, mcpServers: [],
         }), 90000);
         this.sessionId = session.sessionId;
+        if (session.configOptions) this.updateConfig(session.configOptions);
       }
     } catch (error) {
       this.dispose();
       throw error;
     }
+  }
+
+  private isMissingSession(error: unknown, sessionId: string): boolean {
+    if (!(error instanceof acp.RequestError) || error.code !== -32002) return false;
+    if (error.data && typeof error.data === "object" && "sessionId" in error.data) {
+      return error.data.sessionId === sessionId;
+    }
+    return error.message.toLowerCase() === `Resource not found: Session ${sessionId} not found`.toLowerCase();
+  }
+
+  private updateConfig(configOptions: acp.SessionConfigOption[]): void {
+    if (this.disposed) return;
+    this.configOptions = configOptions;
+    this.callbacks.onUpdate({ sessionUpdate: "config_option_update", configOptions });
+  }
+
+  async setModel(value: string): Promise<void> {
+    if (!this.connected || !this.connection || this.prompting) {
+      throw new Error("Connect to Copilot and finish the current turn before changing models.");
+    }
+    const config = this.configOptions.find((option) => option.type === "select" &&
+      (option.category === "model" || option.id === "model"));
+    if (!config || config.type !== "select" ||
+        !config.options.flatMap((option) => "options" in option ? option.options : [option])
+          .some((option) => option.value === value)) {
+      throw new Error("This model is not available in the Copilot session.");
+    }
+    const response = await this.withTimeout(this.connection.agent.request("session/set_config_option", {
+      sessionId: this.sessionId!, configId: config.id, value,
+    }), 30000);
+    this.updateConfig(response.configOptions);
   }
 
   private async withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T> {

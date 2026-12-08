@@ -1,8 +1,9 @@
-import type { RequestPermissionRequest, RequestPermissionResponse, SessionUpdate, ToolCallUpdate } from "@agentclientprotocol/sdk";
+import type { AvailableCommand, RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption, SessionUpdate, ToolCallUpdate } from "@agentclientprotocol/sdk";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import { Project } from "../model/project";
 import { PluginSettings } from "../model/settings";
 import { CopilotChatSession } from "./copilotChat";
+import { CopilotMcpServer, listCopilotMcpServers } from "./copilotCatalog";
 
 type MessagePart = Exclude<ThreadMessageLike["content"], string>[number];
 
@@ -20,6 +21,16 @@ export interface ConversationState {
   enabled: boolean;
   status: string;
   error: string | null;
+  notice: string | null;
+  connected: boolean;
+  connecting: boolean;
+  configuring: boolean;
+  commands: readonly AvailableCommand[];
+  configOptions: readonly SessionConfigOption[];
+  mcpServers: readonly CopilotMcpServer[];
+  mcpLoading: boolean;
+  mcpLoaded: boolean;
+  mcpError: string | null;
 }
 
 export class CopilotConversation {
@@ -27,6 +38,7 @@ export class CopilotConversation {
   private listeners = new Set<() => void>();
   private session: CopilotChatSession | null = null;
   private savedSessionId: string | undefined;
+  private savedHasHistory = false;
   private sequence = 0;
   private turn = 0;
   private closed = false;
@@ -34,11 +46,14 @@ export class CopilotConversation {
   private assistantId: string | undefined;
   private messageId: string | null | undefined;
   private tools = new Map<string, ToolCallUpdate>();
+  private catalogRequest: AbortController | null = null;
 
   constructor(private settings: PluginSettings, private saveLayout: () => void) {
     this.state = {
       project: null, messages: [], permissions: [], running: false,
-      enabled: settings.copilotChatEnabled, status: "Ready", error: null,
+      enabled: settings.copilotChatEnabled, status: "Ready", error: null, notice: null,
+      connected: false, connecting: false, configuring: false,
+      commands: [], configOptions: [], mcpServers: [], mcpLoading: false, mcpLoaded: false, mcpError: null,
     };
   }
 
@@ -57,17 +72,39 @@ export class CopilotConversation {
   open(): void { this.closed = false; }
 
   getState(): Record<string, unknown> {
-    return { projectPath: this.state.project?.file.path, sessionId: this.session?.sessionId ?? this.savedSessionId };
+    return {
+      projectPath: this.state.project?.file.path,
+      sessionId: this.session?.sessionId ?? this.savedSessionId,
+      hasHistory: this.hasConversationHistory(),
+    };
   }
 
-  showProject(project: Project, sessionId?: string): void {
+  private hasConversationHistory(): boolean {
+    return this.savedHasHistory || this.state.messages.some((message) =>
+      typeof message.content === "string" ? !!message.content.trim()
+        : message.content.some((part) => part.type !== "text" || !!part.text.trim()),
+    );
+  }
+
+  showProject(project: Project, sessionId?: string, hasHistory = false): void {
     if (this.state.project?.file.path === project.file.path) return;
     this.turn++;
+    this.clearDiscovery();
     this.session?.dispose();
     this.session = null;
     this.savedSessionId = sessionId;
+    this.savedHasHistory = hasHistory;
     this.clearMessages();
-    this.update({ project, running: false, error: null, status: sessionId ? "Send a message to restore this conversation." : "Ready" });
+    this.update({ project, running: false, error: null, notice: null, status: sessionId ? "Send a message to restore this conversation." : "Ready" });
+  }
+
+  private clearDiscovery(): void {
+    this.catalogRequest?.abort();
+    this.catalogRequest = null;
+    this.update({
+      connected: false, connecting: false, configuring: false,
+      commands: [], configOptions: [], mcpServers: [], mcpLoading: false, mcpLoaded: false, mcpError: null,
+    });
   }
 
   private clearMessages(): void {
@@ -79,39 +116,18 @@ export class CopilotConversation {
 
   async send(text: string): Promise<void> {
     const project = this.state.project;
-    if (this.closed || this.state.running || !project || !text.trim()) return;
+    if (this.closed || this.state.running || this.state.configuring || !project || !text.trim()) return;
     if (!this.settings.copilotChatEnabled) {
       this.update({ error: "Copilot chat is disabled in My Project Panel settings." });
       return;
     }
     const turn = ++this.turn;
     this.update({ running: true, error: null, status: this.session?.connected ? "Working..." : "Connecting to Copilot..." });
-    let session = this.session;
-    if (!session) {
-      this.restoring = !!this.savedSessionId;
-      if (this.restoring) this.clearMessages();
-      session = new CopilotChatSession({
-        cwd: project.absDir,
-        parameters: this.settings.copilotChatParameters,
-        environmentVariables: this.settings.environmentVariables,
-        sessionId: this.savedSessionId,
-      }, {
-        onUpdate: (update) => { if (!this.closed && this.session === session) this.onUpdate(update); },
-        onPermission: (request, signal) => this.requestPermission(request, signal),
-        onDisconnect: (error) => {
-          if (this.closed || this.session !== session) return;
-          this.session = null;
-          this.update({ error: error.message, status: "Disconnected. Send a message to reconnect." });
-        },
-      });
-      this.session = session;
-    }
+    const session = this.getSession();
     try {
       await session.start();
       if (this.closed || this.session !== session || this.turn !== turn) return;
-      this.restoring = false;
-      this.savedSessionId = session.sessionId ?? undefined;
-      this.saveLayout();
+      this.sessionReady(session);
       this.assistantId = undefined;
       this.appendMessage("user", [{ type: "text", text: text.trim() }]);
       this.update({ status: "Working..." });
@@ -124,6 +140,7 @@ export class CopilotConversation {
         this.update({
           error: error instanceof Error ? error.message : String(error),
           status: "Check Copilot CLI sign-in and settings, then try again.",
+          connecting: false,
         });
       }
       if (!session.connected && this.session === session) this.session = null;
@@ -136,12 +153,121 @@ export class CopilotConversation {
     }
   }
 
+  private getSession(): CopilotChatSession {
+    if (this.session) return this.session;
+    const project = this.state.project!;
+    this.restoring = !!this.savedSessionId;
+    if (this.restoring) this.clearMessages();
+    const session = new CopilotChatSession({
+      cwd: project.absDir,
+      parameters: this.settings.copilotChatParameters,
+      environmentVariables: this.settings.environmentVariables,
+      sessionId: this.savedSessionId,
+    }, {
+      onUpdate: (update) => { if (!this.closed && this.session === session) this.onUpdate(update); },
+      onPermission: (request, signal) => this.requestPermission(request, signal),
+      onSessionUnavailable: () => {
+        if (this.closed || this.session !== session) return;
+        const hasHistory = this.hasConversationHistory();
+        this.savedSessionId = undefined;
+        this.savedHasHistory = false;
+        this.restoring = false;
+        this.clearMessages();
+        this.update({
+          commands: [], configOptions: [],
+          notice: hasHistory ? "The previous conversation is unavailable. A new chat has been started." : null,
+        });
+        this.saveLayout();
+      },
+      onDisconnect: (error) => {
+        if (this.closed || this.session !== session) return;
+        this.session = null;
+        this.update({
+          connected: false, connecting: false, configuring: false,
+          commands: [], configOptions: [],
+          error: error.message, status: "Disconnected. Send a message to reconnect.",
+        });
+      },
+    });
+    this.session = session;
+    this.update({ connected: false, connecting: true, commands: [], configOptions: [] });
+    return session;
+  }
+
+  private sessionReady(session: CopilotChatSession): void {
+    this.restoring = false;
+    this.savedSessionId = session.sessionId ?? undefined;
+    this.update({ connected: true, connecting: false });
+    this.saveLayout();
+  }
+
+  async prepare(): Promise<void> {
+    if (this.closed || !this.state.project || !this.settings.copilotChatEnabled ||
+        this.state.connected || this.state.connecting || this.state.running) return;
+    const session = this.getSession();
+    this.update({ error: null, status: "Connecting to Copilot..." });
+    try {
+      await session.start();
+      if (!this.closed && this.session === session) {
+        this.sessionReady(session);
+        if (!this.state.running) this.update({ status: "Ready" });
+      }
+    } catch (error) {
+      if (!this.closed && this.session === session) {
+        this.session = null;
+        this.update({
+          connecting: false, connected: false,
+          error: error instanceof Error ? error.message : String(error), status: "Could not connect to Copilot.",
+        });
+      }
+    }
+  }
+
+  async setModel(value: string): Promise<void> {
+    const session = this.session;
+    if (this.closed || !this.settings.copilotChatEnabled || !session?.connected ||
+        this.state.running || this.state.configuring) return;
+    this.update({ configuring: true, error: null, status: "Switching model..." });
+    try {
+      await session.setModel(value);
+      if (!this.closed && this.session === session) this.update({ status: "Ready" });
+    } catch (error) {
+      if (!this.closed && this.session === session) {
+        this.update({ error: error instanceof Error ? error.message : String(error), status: "Could not change model." });
+      }
+    } finally {
+      if (!this.closed && this.session === session) this.update({ configuring: false });
+    }
+  }
+
+  async loadMcpServers(): Promise<void> {
+    if (this.closed || !this.state.project || !this.settings.copilotChatEnabled ||
+        this.state.mcpLoading || this.state.mcpLoaded) return;
+    const request = new AbortController();
+    this.catalogRequest = request;
+    this.update({ mcpLoading: true, mcpError: null });
+    try {
+      const servers = await listCopilotMcpServers(this.state.project.absDir, this.settings.environmentVariables, request.signal);
+      if (!this.closed && this.catalogRequest === request) this.update({ mcpServers: servers, mcpLoaded: true });
+    } catch (error) {
+      if (!this.closed && this.catalogRequest === request && !request.signal.aborted) {
+        this.update({ mcpError: error instanceof Error ? error.message : String(error), mcpLoaded: true });
+      }
+    } finally {
+      if (!this.closed && this.catalogRequest === request) {
+        this.catalogRequest = null;
+        this.update({ mcpLoading: false });
+      }
+    }
+  }
+
   async stop(): Promise<void> {
     if (!this.state.running || !this.session) return;
     if (!this.session.connected) {
       this.turn++;
       this.session.dispose();
       this.session = null;
+      this.clearDiscovery();
       this.restoring = false;
       this.finishTools();
       this.update({ running: false, permissions: [], status: "Stopped", error: null });
@@ -153,19 +279,22 @@ export class CopilotConversation {
   }
 
   reset(): void {
-    if (this.state.running) return;
+    if (this.state.running || this.state.configuring) return;
     this.turn++;
+    this.clearDiscovery();
     this.session?.dispose();
     this.session = null;
     this.savedSessionId = undefined;
+    this.savedHasHistory = false;
     this.clearMessages();
-    this.update({ status: "Ready", error: null });
+    this.update({ status: "Ready", error: null, notice: null });
     this.saveLayout();
   }
 
   private appendMessage(role: "user" | "assistant", content: MessagePart[]): string {
     const id = `message-${++this.sequence}`;
     this.update({ messages: [...this.state.messages, { id, role, content }] });
+    if (role === "user") this.saveLayout();
     return id;
   }
 
@@ -180,7 +309,11 @@ export class CopilotConversation {
   }
 
   private onUpdate(update: SessionUpdate): void {
-    if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
+    if (update.sessionUpdate === "available_commands_update") {
+      this.update({ commands: update.availableCommands });
+    } else if (update.sessionUpdate === "config_option_update") {
+      this.update({ configOptions: update.configOptions });
+    } else if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
       if (update.messageId && update.messageId !== this.messageId) this.assistantId = undefined;
       this.messageId = update.messageId;
       const text = update.content.text;
@@ -265,6 +398,7 @@ export class CopilotConversation {
   dispose(): void {
     this.closed = true;
     this.turn++;
+    this.clearDiscovery();
     this.session?.dispose();
     this.session = null;
     this.update({ running: false, permissions: [] });
