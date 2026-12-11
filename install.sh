@@ -363,7 +363,7 @@ install_plugins() {
 }
 
 main() {
-  local answer choice app python vault activate=no version uri
+  local answer choice app python vault activate=no version uri vault_entries
   [ "$(uname -s)" = Darwin ] || fail "This installer supports macOS only."
   version=$(sw_vers -productVersion)
   [ "${version%%.*}" -ge 12 ] || fail "macOS 12 or later is required."
@@ -391,8 +391,16 @@ main() {
   if [ "$choice" = 1 ]; then
     [ -d "$vault" ] || fail "Existing vault folder not found: $vault"
   else
-    [ ! -e "$vault" ] || fail "That path already exists. Select it as an existing vault instead."
-    mkdir -p "$vault" || fail "Cannot create vault: $vault"
+    if [ -e "$vault" ] || [ -L "$vault" ]; then
+      [ -d "$vault" ] && [ ! -L "$vault" ] ||
+        fail "New vault destination must be a directory, not a file or symbolic link: $vault"
+      vault_entries=$(find "$vault" -mindepth 1 -maxdepth 1 -exec printf x \;) ||
+        fail "Cannot inspect new vault directory. Check its permissions: $vault"
+      [ -z "$vault_entries" ] ||
+        fail "New vault directory is not empty: $vault. Choose an empty folder or select existing vault [1] to reuse it."
+    else
+      mkdir -p "$vault" || fail "Cannot create vault: $vault"
+    fi
   fi
   vault=$(cd "$vault" && pwd -P)
   [ -w "$vault" ] || fail "Vault is not writable: $vault"

@@ -316,7 +316,7 @@ main
     if (index < answers.length && output.includes(answers[index][0])) {
       child.stdin.write(`${answers[index++][1]}\n`);
     }
-    if (!inputClosed && index === answers.length && output.includes("Downloading ")) {
+    if (!inputClosed && (output.includes("Error:") || (index === answers.length && output.includes("Downloading ")))) {
       inputClosed = true;
       child.stdin.end();
     }
@@ -360,4 +360,77 @@ test("bash -c creates a new vault, installs an absent app, and respects declined
   assert.ok(!existsSync(path.join(newVault, ".obsidian/community-plugins.json")));
   const registry = JSON.parse(readFileSync(path.join(f.root, "home/Library/Application Support/obsidian/obsidian.json"), "utf8"));
   assert.equal(Object.values(registry.vaults)[0].path, newVault);
+});
+
+test("new-vault selection accepts an existing empty directory with spaces", macOnly, async (t) => {
+  const f = fixture(t);
+  assert.deepEqual(readdirSync(f.vault), []);
+  const result = await interactive(f, [
+    ["Press Return once", ""], ["existing vault [1]", "2"],
+    ["Vault folder path", f.vault], ["enabled plugins in this vault?", "n"],
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.doesNotMatch(result.output, /already exists/);
+  assert.ok(existsSync(path.join(f.vault, ".obsidian/plugins/my-project-panel/main.js")));
+});
+
+for (const [label, entry, directory] of [
+  ["regular file", "Keep.md", false],
+  ["subdirectory", "Keep folder", true],
+  ["hidden entry", ".DS_Store", false],
+  ["newline-only filename", "\n", false],
+]) {
+  test(`new-vault selection rejects a directory containing a ${label} without changing it`, macOnly, async (t) => {
+    const f = fixture(t);
+    const target = path.join(f.vault, entry);
+    if (directory) mkdirSync(target);
+    else writeFileSync(target, "Keep exactly.\n");
+    const result = await interactive(f, [
+      ["Press Return once", ""], ["existing vault [1]", "2"], ["Vault folder path", f.vault],
+    ]);
+    assert.notEqual(result.status, 0, result.output);
+    assert.match(result.output, /directory is not empty/);
+    assert.match(result.output, /existing vault \[1\]/);
+    assert.deepEqual(readdirSync(f.vault), [entry]);
+    if (directory) assert.deepEqual(readdirSync(target), []);
+    else assert.equal(readFileSync(target, "utf8"), "Keep exactly.\n");
+    assert.ok(!existsSync(path.join(f.vault, ".obsidian")));
+    assert.doesNotMatch(result.output, /Downloading |Installed Terminal/);
+  });
+}
+
+test("new-vault selection rejects an existing file without changing it", macOnly, async (t) => {
+  const f = fixture(t);
+  const target = path.join(f.root, "Existing File");
+  writeFileSync(target, "Preserve this file.\n");
+  const result = await interactive(f, [
+    ["Press Return once", ""], ["existing vault [1]", "2"], ["Vault folder path", target],
+  ]);
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /destination must be a directory/);
+  assert.equal(readFileSync(target, "utf8"), "Preserve this file.\n");
+  assert.doesNotMatch(result.output, /Downloading |Installed Terminal/);
+});
+
+test("new-vault selection reports unwritable empty directories and directory-creation failures", {
+  skip: process.platform !== "darwin" || process.getuid() === 0,
+}, async (t) => {
+  const f = fixture(t);
+  chmodSync(f.vault, 0o555);
+  try {
+    for (const [target, error] of [
+      [f.vault, /Vault is not writable/],
+      [path.join(f.vault, "Cannot Create"), /Cannot create vault/],
+    ]) {
+      const result = await interactive(f, [
+        ["Press Return once", ""], ["existing vault [1]", "2"], ["Vault folder path", target],
+      ]);
+      assert.notEqual(result.status, 0, result.output);
+      assert.match(result.output, error);
+      assert.deepEqual(readdirSync(f.vault), []);
+      assert.doesNotMatch(result.output, /Downloading |Installed Terminal/);
+    }
+  } finally {
+    chmodSync(f.vault, 0o755);
+  }
 });

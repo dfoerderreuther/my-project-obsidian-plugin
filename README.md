@@ -4,6 +4,16 @@ An Obsidian plugin that connects your notes to customer/consulting project folde
 
 Each project folder holds a `_PROJECT.md` describing the project (title, links, and the external folders you read from and write to). The plugin reads it to give you a side panel that ties everything together — notes, external files, links — and to configure and open Claude Code scoped to that project.
 
+## Installation TL;DR
+
+The macOS installer targets macOS 12+ on Apple silicon and Intel. It installs or reuses Obsidian, installs Terminal and My Project Panel, and asks before enabling the plugins. Assistant CLIs are optional and are not installed.
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/dfoerderreuther/my-project-obsidian-plugin/main/install.sh)"
+```
+
+**Availability:** this command downloads the published `main` branch. Local changes, including empty-folder support, require separate publication before they are available through this URL. Clean-Mac and GUI activation validation remains pending. See [installation details](#macos-installer) for vault selection, prerequisites, and activation steps.
+
 ## What it does
 
 - **Links notes and external folders.** A project's Obsidian notes folder sits alongside its external "files" folders (e.g. a synced cloud drive). Both are browsable from one panel.
@@ -86,17 +96,17 @@ You don't have to write this by hand — use the panel's gear icon, or right-cli
 
 ### macOS installer
 
-The installer targets macOS 12+ on Apple silicon and Intel. Clean-Mac and GUI activation validation is pending; this is a pre-publication candidate. The intended public command is:
+The installer targets macOS 12+ on Apple silicon and Intel. Clean-Mac and GUI activation validation is pending. The public command is:
 
 ```bash
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/dfoerderreuther/my-project-obsidian-plugin/main/install.sh)"
 ```
 
-**Publication status:** this command points to the public `main` branch. Until the new `install.sh` is committed and pushed by a maintainer, that URL still serves the old developer installer. Local implementation does not publish it.
+**Publication status:** this command serves the published installer from the public `main` branch. The empty-folder update in this checkout requires separate publication before it becomes available through that URL. Local implementation does not publish it.
 
 No GitHub login, checkout, Homebrew, git, Node, npm, or developer `.env` is needed. The command downloads and runs a script; review [install.sh](install.sh) before running it. Prompts read from your Terminal even when launched through this one-liner.
 
-Back up your vault and quit Obsidian first. Choose **1** for an existing vault folder or **2** to create a new folder. Enter an absolute path, such as `/Users/you/Documents/My Vault`, without surrounding quotes; spaces and `~/` are supported. The installer uses the standard `.obsidian` configuration directory. Custom configuration directories and symlinked configuration/plugin directories are unsupported.
+Back up your vault and quit Obsidian first. Choose **1** to reuse an existing vault folder or **2** for a new vault in a nonexistent destination or an existing empty directory. Any entry, including a hidden file such as `.DS_Store` or a subdirectory, makes a directory nonempty; use option **1** for intentional reuse. Enter an absolute path, such as `/Users/you/Documents/My Vault`, without surrounding quotes; spaces and `~/` are supported. The installer uses the standard `.obsidian` configuration directory. Custom configuration directories and symlinked configuration/plugin directories are unsupported.
 
 The installer reuses Obsidian from `/Applications`, `~/Applications`, or a Spotlight-detected location without upgrading or overwriting it. If absent, it installs the official universal Obsidian **1.15.1** app into `~/Applications`, with no administrator access needed for the app. It downloads prebuilt **Terminal 3.30.1** and **My Project Panel 1.0.0** from their public GitHub releases. These pinned versions are independent of newer source features described above.
 
