@@ -8,6 +8,7 @@ import { App, Component, MarkdownRenderer } from "obsidian";
 import { CopilotConversation, ConversationState } from "../services/copilotConversation";
 import { CopilotComposer } from "./CopilotComposer";
 import { CopilotWelcome } from "./CopilotWelcome";
+import { CopilotQuestion } from "./CopilotQuestion";
 
 const ChatContext = createContext<{ app: App; state: ConversationState }>(null!);
 const convertMessage = (message: ThreadMessageLike) => message;
@@ -91,6 +92,7 @@ export function CopilotChat({ conversation, app }: { conversation: CopilotConver
           {state.notice && <div className="mpp-chat-notice" role="status">{state.notice}</div>}
           {!state.messages.length && <CopilotWelcome project={state.project} />}
           <ThreadPrimitive.Messages>{({ message }) => message.role === "user" ? <UserMessage /> : <AssistantMessage />}</ThreadPrimitive.Messages>
+          {state.questions.map((question) => <CopilotQuestion key={question.id} question={question} />)}
           <ThreadPrimitive.ScrollToBottom className="mpp-chat-latest" aria-label="Scroll to latest message">Latest</ThreadPrimitive.ScrollToBottom>
         </ThreadPrimitive.Viewport>
         <CopilotComposer conversation={conversation} state={state} />

@@ -14,6 +14,7 @@ export interface CopilotChatOptions {
 export interface CopilotChatCallbacks {
   onUpdate(update: acp.SessionUpdate): void;
   onPermission(request: acp.RequestPermissionRequest, signal: AbortSignal): Promise<acp.RequestPermissionResponse>;
+  onElicitation?(request: acp.CreateElicitationRequest, signal: AbortSignal): Promise<acp.CreateElicitationResponse>;
   onDisconnect(error: Error): void;
   onSessionUnavailable?(): void;
 }
@@ -75,7 +76,8 @@ export class CopilotChatSession {
             this.callbacks.onUpdate(params.update);
           }
         })
-        .onRequest("session/request_permission", ({ params, signal }) => this.requestPermission(params, signal));
+        .onRequest("session/request_permission", ({ params, signal }) => this.requestPermission(params, signal))
+        .onRequest("elicitation/create", ({ params, signal }) => this.requestElicitation(params, signal));
       const connection = client.connect(acp.ndJsonStream(
         Writable.toWeb(child.stdin),
         Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
@@ -89,6 +91,7 @@ export class CopilotChatSession {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientInfo: { name: "my-project-panel", title: "My Project Panel", version: "1.0.0" },
         clientCapabilities: {
+          ...(this.callbacks.onElicitation ? { elicitation: { form: {} } } : {}),
           _meta: { "github.com/copilot": { interactive: true } },
         },
       }), 30000);
@@ -227,6 +230,25 @@ export class CopilotChatSession {
   private abortPermissions(): void {
     for (const controller of this.permissions) controller.abort();
     this.permissions.clear();
+  }
+
+  private async requestElicitation(
+    request: acp.CreateElicitationRequest, signal: AbortSignal,
+  ): Promise<acp.CreateElicitationResponse> {
+    if (this.disposed || this.cancelling || signal.aborted ||
+        ("sessionId" in request && this.sessionId && request.sessionId !== this.sessionId)) return { action: "cancel" };
+    if (request.mode !== "form" || !this.callbacks.onElicitation) return { action: "decline" };
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    this.permissions.add(controller);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const response = await this.callbacks.onElicitation(request, controller.signal);
+      return controller.signal.aborted ? { action: "cancel" } : response;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      this.permissions.delete(controller);
+    }
   }
 
   private disconnected(error: Error): void {

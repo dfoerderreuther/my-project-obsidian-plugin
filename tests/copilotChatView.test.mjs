@@ -583,3 +583,113 @@ test("workspace restoration preserves known history until New chat clears it", a
   assert.equal(view.getState().hasHistory, false);
   assert.equal(savedStates.at(-1).hasHistory, false);
 });
+
+test("Copilot question forms send selected choices and typed answers through ACP", async (t) => {
+  let response;
+  const server = agent().onRequest("initialize", ({ params }) => {
+    assert.ok(params.clientCapabilities.elicitation.form);
+    assert.equal(params.clientCapabilities.elicitation.url, undefined);
+    return { protocolVersion: acp.PROTOCOL_VERSION };
+  }).onRequest("session/prompt", async ({ params, client }) => {
+    response = await client.request("elicitation/create", {
+      mode: "form", sessionId: params.sessionId, message: "May I create the Workfront summary?",
+      requestedSchema: {
+        type: "object", required: ["action", "confirm", "count", "sources", "title"],
+        properties: {
+          action: { type: "string", title: "Next action", oneOf: [
+            { const: "run", title: "Run the skill" }, { const: "skip", title: "Skip for now" },
+          ] },
+          confirm: { type: "boolean", title: "Include links" },
+          count: { type: "integer", title: "Maximum documents", default: 3, minimum: 1, maximum: 10 },
+          sources: { type: "array", title: "Reference sources", minItems: 1, maxItems: 1,
+            items: { anyOf: [{ const: "notes", title: "Obsidian notes" }, { const: "share", title: "SharePoint" }] } },
+          title: { type: "string", title: "Summary title", description: "Name the new summary" },
+        },
+      },
+    });
+    return { stopReason: "end_turn" };
+  });
+  const fixture = await createView(server);
+  cleanupView(t, fixture);
+  const { view } = fixture;
+  let sending;
+  await act(async () => {
+    sending = view.conversation.send("Create the summary");
+    await waitFor(view.conversation, (state) => state.questions.length === 1);
+  });
+  const form = view.contentEl.querySelector(".mpp-chat-question");
+  assert.match(form.textContent, /May I create the Workfront summary/);
+  assert.match(view.contentEl.querySelector(".mpp-chat-status").textContent, /Waiting for your answer/);
+  const fields = [...form.querySelectorAll(".mpp-chat-question-field")];
+  assert.equal(fields[2].querySelector("input").value, "3");
+  async function change(input, value) {
+    await act(async () => {
+      const prototype = input.tagName === "SELECT" ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, "value").set.call(input, value);
+      input.dispatchEvent(new dom.window.Event(input.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    });
+  }
+  await change(fields[0].querySelector("select"), "run");
+  await change(fields[1].querySelector("select"), "false");
+  await change(fields[4].querySelector("input"), "Project summary");
+  await act(async () => { form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+  assert.match(form.querySelector('[role="alert"]').textContent, /Answer "Reference sources"/);
+  await act(async () => { fields[3].querySelector("input").click(); });
+  await act(async () => { fields[3].querySelectorAll("input")[1].click(); });
+  await act(async () => { form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+  assert.match(form.querySelector('[role="alert"]').textContent, /number of choices/);
+  await act(async () => { fields[3].querySelectorAll("input")[1].click(); });
+  await act(async () => { form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); await sending; });
+  assert.deepEqual(response, { action: "accept", content: {
+    action: "run", confirm: false, count: 3, sources: ["notes"], title: "Project summary",
+  } });
+  assert.equal(view.contentEl.querySelector(".mpp-chat-question"), null);
+});
+
+for (const action of ["decline", "cancel", "stop", "close", "switch"]) {
+  test(`Copilot question forms resolve safely on ${action}`, async (t) => {
+    let response;
+    const server = agent().onNotification("session/cancel", () => {}).onRequest("session/prompt", async ({ params, client }) => {
+      response = await client.request("elicitation/create", {
+        mode: "form", sessionId: params.sessionId, message: "Choose an option",
+        requestedSchema: { properties: { choice: { type: "string", enum: ["Run", "Skip"] } } },
+      });
+      return { stopReason: action === "stop" ? "cancelled" : "end_turn" };
+    });
+    const fixture = await createView(server);
+    cleanupView(t, fixture);
+    const { view } = fixture;
+    let sending;
+    await act(async () => {
+      sending = view.conversation.send("Start");
+      await waitFor(view.conversation, (state) => state.questions.length === 1);
+    });
+    await act(async () => {
+      if (action === "close") await view.onClose();
+      else if (action === "switch") view.showProject({ ...project, file: { path: "other/_PROJECT.md" } });
+      else button(view, action === "decline" ? "Decline" : action === "cancel" ? "Cancel question" : "Stop").click();
+      await sending;
+    });
+    assert.equal(view.conversation.getSnapshot().questions.length, 0);
+    assert.equal(view.contentEl.querySelector(".mpp-chat-question"), null);
+    if (action !== "close" && action !== "switch") assert.equal(response.action, action === "decline" ? "decline" : "cancel");
+  });
+}
+
+test("unsupported question modes and unrelated sessions do not expose interactive forms", async (t) => {
+  const server = agent().onRequest("session/prompt", async ({ params, client }) => {
+    for (const [request, expected] of [
+      [{ mode: "url", sessionId: params.sessionId, message: "Open URL", url: "https://example.com", elicitationId: "url" }, "decline"],
+      [{ mode: "form", sessionId: "other-session", message: "Wrong session", requestedSchema: {} }, "cancel"],
+      [{ mode: "form", sessionId: params.sessionId, message: "Unsupported field", requestedSchema: { properties: { nested: { type: "object" } } } }, "decline"],
+    ]) {
+      assert.equal((await client.request("elicitation/create", request)).action, expected);
+    }
+    return { stopReason: "end_turn" };
+  });
+  const fixture = await createView(server);
+  cleanupView(t, fixture);
+  await act(async () => { await fixture.view.conversation.send("Ask questions"); });
+  assert.equal(fixture.view.conversation.getSnapshot().questions.length, 0);
+  assert.equal(fixture.view.conversation.getSnapshot().error, null);
+});

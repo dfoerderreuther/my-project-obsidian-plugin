@@ -1,9 +1,10 @@
-import type { AvailableCommand, RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption, SessionUpdate, ToolCallUpdate } from "@agentclientprotocol/sdk";
+import type { AvailableCommand, CreateElicitationRequest, CreateElicitationResponse, RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption, SessionUpdate, ToolCallUpdate } from "@agentclientprotocol/sdk";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import { Project } from "../model/project";
 import { PluginSettings } from "../model/settings";
 import { CopilotChatSession } from "./copilotChat";
 import { CopilotMcpServer, listCopilotMcpServers } from "./copilotCatalog";
+import { questionFields } from "../util/copilotQuestions";
 
 type MessagePart = Exclude<ThreadMessageLike["content"], string>[number];
 
@@ -13,10 +14,17 @@ export interface ChatPermission {
   choose(optionId?: string): void;
 }
 
+export interface ChatQuestion {
+  id: number;
+  request: CreateElicitationRequest;
+  answer(response: CreateElicitationResponse): void;
+}
+
 export interface ConversationState {
   project: Project | null;
   messages: readonly ThreadMessageLike[];
   permissions: readonly ChatPermission[];
+  questions: readonly ChatQuestion[];
   running: boolean;
   enabled: boolean;
   status: string;
@@ -50,7 +58,7 @@ export class CopilotConversation {
 
   constructor(private settings: PluginSettings, private saveLayout: () => void) {
     this.state = {
-      project: null, messages: [], permissions: [], running: false,
+      project: null, messages: [], permissions: [], questions: [], running: false,
       enabled: settings.copilotChatEnabled, status: "Ready", error: null, notice: null,
       connected: false, connecting: false, configuring: false,
       commands: [], configOptions: [], mcpServers: [], mcpLoading: false, mcpLoaded: false, mcpError: null,
@@ -111,7 +119,7 @@ export class CopilotConversation {
     this.assistantId = undefined;
     this.messageId = undefined;
     this.tools.clear();
-    this.update({ messages: [], permissions: [] });
+    this.update({ messages: [], permissions: [], questions: [] });
   }
 
   async send(text: string): Promise<void> {
@@ -166,6 +174,7 @@ export class CopilotConversation {
     }, {
       onUpdate: (update) => { if (!this.closed && this.session === session) this.onUpdate(update); },
       onPermission: (request, signal) => this.requestPermission(request, signal),
+      onElicitation: (request, signal) => this.requestQuestion(request, signal),
       onSessionUnavailable: () => {
         if (this.closed || this.session !== session) return;
         const hasHistory = this.hasConversationHistory();
@@ -395,12 +404,31 @@ export class CopilotConversation {
     });
   }
 
+  private requestQuestion(request: CreateElicitationRequest, signal: AbortSignal): Promise<CreateElicitationResponse> {
+    if (signal.aborted || this.closed) return Promise.resolve({ action: "cancel" });
+    if (!questionFields(request)) return Promise.resolve({ action: "decline" });
+    return new Promise((resolve) => {
+      const id = ++this.sequence;
+      let answered = false;
+      const answer = (response: CreateElicitationResponse) => {
+        if (answered) return;
+        answered = true;
+        signal.removeEventListener("abort", abort);
+        this.update({ questions: this.state.questions.filter((question) => question.id !== id), status: "Working..." });
+        resolve(response);
+      };
+      const abort = () => answer({ action: "cancel" });
+      signal.addEventListener("abort", abort, { once: true });
+      this.update({ questions: [...this.state.questions, { id, request, answer }], status: "Waiting for your answer..." });
+    });
+  }
+
   dispose(): void {
     this.closed = true;
     this.turn++;
     this.clearDiscovery();
     this.session?.dispose();
     this.session = null;
-    this.update({ running: false, permissions: [] });
+    this.update({ running: false, permissions: [], questions: [] });
   }
 }

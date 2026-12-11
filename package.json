@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "node esbuild.config.mjs production",
-    "install-plugin": "bash install.sh",
+    "install-plugin": "bash dev-install.sh",
     "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {

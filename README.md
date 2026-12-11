@@ -39,6 +39,8 @@ These settings are stored in plain text in `.obsidian/plugins/my-project-panel/d
 
 Click **Copilot** in a project panel to open or focus its chat tab in the lower panel alongside terminal tabs. If no assistant tabs are open, the plugin creates a split below the notes. Each project has a separate conversation. Send with Enter, use Shift+Enter for a new line, and click **Stop** to cancel a turn. Tool activity appears in expandable cards. Permission requests show the choices supplied by Copilot and wait for your decision.
 
+Copilot's structured questions appear as forms with selectable options, multi-select choices, or typed answers. Use **Submit answer**, **Decline**, or **Cancel question** to respond. **Stop**, switching projects, and closing the tab cancel pending questions. Start **New chat** after updating to enable forms on a fresh session; connections to an already-open session must agree on form support. Plain-text questions still accept a typed reply. URL-based question flows are not supported.
+
 The welcome panel shows the project name and context locations, ordered Notes, Write folders, then Read folders. GitHub Copilot uses Notes for new notes and the first Write folder for new documents. Read folders provide reference material. The Files column lists immediate files and subfolders (marked with `/`), with a 150-character preview followed by `... (count)` when shortened. The count includes visible files only, excluding subfolder contents, hidden entries, and temporary Office files. Unreadable folders are identified.
 
 Type **/** to browse Copilot's available commands and skills, including plugin-qualified skill names. Filter by typing, navigate with Up/Down, and accept with Tab or Enter. Escape dismisses suggestions. Accepting a suggestion fills the composer; it does not send the message.
@@ -47,7 +49,7 @@ Type **/mcp** to browse configured MCP servers, with their source and enabled/di
 
 The **model selector** uses the models advertised by the current Copilot session. Focusing the composer or clicking **Load models** connects without sending a model prompt. Switching models keeps the conversation and draft; unavailable choices and failed changes show an error. Model changes apply to the conversation and leave the CLI's default model unchanged.
 
-**New chat** starts a fresh conversation. The session ID and whether it has conversation history are saved with the Obsidian workspace layout; a restored tab reloads its conversation when the composer connects or you send a message. If Copilot reports that the saved session no longer exists, the plugin starts a fresh session and replaces the saved ID. A history-unavailable notice appears only when the saved chat had history or Copilot replayed messages before recovery; empty chats recover silently. Other connection errors remain visible. Closing the tab or unloading the plugin stops its Copilot process and cancels pending approval prompts and MCP catalog queries. Chat supports text prompts; attachments and structured question forms are not included.
+**New chat** starts a fresh conversation. The session ID and whether it has conversation history are saved with the Obsidian workspace layout; a restored tab reloads its conversation when the composer connects or you send a message. If Copilot reports that the saved session no longer exists, the plugin starts a fresh session and replaces the saved ID. A history-unavailable notice appears only when the saved chat had history or Copilot replayed messages before recovery; empty chats recover silently. Other connection errors remain visible. Closing the tab or unloading the plugin stops its Copilot process and cancels pending approval prompts and MCP catalog queries. Chat supports text prompts; attachments are not included.
 
 The interface uses [assistant-ui](https://github.com/assistant-ui/assistant-ui) (MIT) for its chat components and external-store runtime. Markdown uses Obsidian's renderer, including note links and code formatting. There is no assistant-ui hosted-service dependency.
 
@@ -76,54 +78,68 @@ You don't have to write this by hand — use the panel's gear icon, or right-cli
 
 - **Desktop only** (uses the local filesystem and Electron).
 - **[Terminal](https://github.com/polyipseity/obsidian-terminal)** plugin (id `terminal`) — required for Claude Code, Copilot CLI, and plain Terminal buttons. Native Copilot chat works without it.
-- **[Claude Code](https://claude.com/claude-code)** CLI on your `PATH` (the plugin also prepends `~/.local/bin`).
-- **Copilot CLI** with ACP support on your login shell's `PATH`, signed in with `copilot login`, for either Copilot interface. Native chat currently supports macOS and Linux.
+- **Python 3.9+** for Terminal's integrated shell on macOS. The installer reuses a suitable Python or offers the official Python package.
+- **Optional: [Claude Code](https://claude.com/claude-code)** CLI on your `PATH` for the Claude Code button (the plugin also prepends `~/.local/bin`).
+- **Optional: Copilot CLI** with ACP support on your login shell's `PATH`, signed in with `copilot login`, for either Copilot interface. Native chat currently supports macOS and Linux. Plain Terminal buttons need neither assistant CLI.
 
 ## Install
 
-This is not (yet) in the community plugin store — install it manually, either from source or from a prebuilt zip.
+### macOS installer
 
-1. Install the required **Terminal** plugin: in Obsidian, **Settings → Community plugins → Browse**, search "Terminal" (by polyipseity), install and enable it.
+The installer targets macOS 12+ on Apple silicon and Intel. Clean-Mac and GUI activation validation is pending; this is a pre-publication candidate. The intended public command is:
 
-### Option A: from source (`install.sh`)
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/dfoerderreuther/my-project-obsidian-plugin/main/install.sh)"
+```
 
-Requires `git` and Node/npm.
+**Publication status:** this command points to the public `main` branch. Until the new `install.sh` is committed and pushed by a maintainer, that URL still serves the old developer installer. Local implementation does not publish it.
 
-2. Clone the repo and install dependencies:
-   ```bash
-   git clone <repo-url>
-   cd my-project-panel
-   npm install
-   ```
-3. Point the installer at your vault. Copy the example env and set your vault path:
-   ```bash
-   cp .env.example .env
-   # edit .env → VAULT="/absolute/path/to/your/ObsidianVault"
-   ```
-4. Build and install into the vault:
-   ```bash
-   bash install.sh
-   ```
-   This builds `main.js` and copies `main.js`, `manifest.json`, and `styles.css` into
-   `<VAULT>/.obsidian/plugins/my-project-panel/`.
-5. In Obsidian: **Settings → Community plugins**, enable **My Project Panel** (reload Obsidian if it doesn't appear).
+No GitHub login, checkout, Homebrew, git, Node, npm, or developer `.env` is needed. The command downloads and runs a script; review [install.sh](install.sh) before running it. Prompts read from your Terminal even when launched through this one-liner.
 
-`.env` is gitignored — your vault path never leaves your machine.
+Back up your vault and quit Obsidian first. Choose **1** for an existing vault folder or **2** to create a new folder. Enter an absolute path, such as `/Users/you/Documents/My Vault`, without surrounding quotes; spaces and `~/` are supported. The installer uses the standard `.obsidian` configuration directory. Custom configuration directories and symlinked configuration/plugin directories are unsupported.
 
-### Option B: from a prebuilt zip (no git/npm needed)
+The installer reuses Obsidian from `/Applications`, `~/Applications`, or a Spotlight-detected location without upgrading or overwriting it. If absent, it installs the official universal Obsidian **1.15.1** app into `~/Applications`, with no administrator access needed for the app. It downloads prebuilt **Terminal 3.30.1** and **My Project Panel 1.0.0** from their public GitHub releases. These pinned versions are independent of newer source features described above.
 
-2. Download `my-project-panel.zip` from the [Releases page](../../releases/latest).
-3. Unzip it — you get a `my-project-panel/` folder containing `main.js`, `manifest.json`, `styles.css`.
-4. Copy that folder into `<VAULT>/.obsidian/plugins/` (create `.obsidian/plugins/` if it doesn't exist; it's hidden, so enable hidden files in Finder/Explorer or navigate to it directly).
-5. In Obsidian: **Settings → Community plugins**, enable **My Project Panel** (reload Obsidian if it doesn't appear).
+Terminal's integrated shell requires **Python 3.9+**. A suitable existing Python is reused, excluding Apple's Xcode-installation stub. If Python is missing, the installer asks separately before installing the signed universal **Python 3.13.11** package from python.org, which requires an administrator password. Declining stops the installer with instructions. No pip packages are needed on macOS.
+
+The activation prompt defaults to **No**. Accepting adds both plugin IDs to `.obsidian/community-plugins.json` without duplicating entries on reruns or removing other IDs. Obsidian also keeps a device-local Restricted mode gate: when the vault opens, confirm that you trust it and choose **Turn on community plugins** if prompted. If Restricted mode remains on, use **Settings → Community plugins** to turn it off, then reload Obsidian.
+
+Declining activation installs the files and leaves activation settings unchanged. To activate later, open **Settings → Community plugins**, turn off Restricted mode, and enable **Terminal** and **My Project Panel**. Reload if they are missing from the list.
+
+Notes, unrelated plugins, and existing plugin `data.json` files are preserved. Downloads and manifests are checked before replacement; a failed replacement attempts to restore the previous plugin directories. Reruns reinstall the pinned runtime files while keeping settings. Quit Obsidian and pause vault sync during installation so another process cannot rewrite configuration concurrently. A failed rollback prints the backup location and retains the backups for manual recovery. A stale `.my-project-install.lock` in `.obsidian` or the Obsidian app configuration folder after a forced termination needs manual removal once no installer is running.
+
+The installer registers the selected folder in `~/Library/Application Support/obsidian/obsidian.json` and opens it in Obsidian. Other registered vaults and app settings are preserved, and an existing registration is reused. Registration and plugin replacements share rollback handling. Right-click a folder and choose **Create project**, then use the project's plain **Terminal** button. For a fresh Terminal installation, the installer creates a macOS integrated profile using the detected Python. Existing Terminal profiles remain unchanged; verify their **Python executable** in **Settings → Terminal** if a terminal fails to open. Obsidian or macOS may request normal first-launch permissions.
+
+### Optional assistant setup
+
+The installer does **not** install either assistant CLI. Follow the [Copilot CLI installation guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/cli-getting-started), then run `copilot login` and complete GitHub sign-in with an account permitted to use Copilot. For Claude Code, follow the [official quickstart](https://code.claude.com/docs/en/quickstart), then run `claude` and complete sign-in with an eligible account. Check each vendor's current system requirements; they can exceed the installer's macOS minimum.
+
+Ensure `copilot` or `claude` is on your login shell's `PATH`, then restart Obsidian. Hide unused assistant buttons in **Settings → My Project Panel**. The plain Terminal launcher works without assistant sign-in.
+
+### Manual plugin installation
+
+Install **Terminal** by polyipseity using **Settings → Community plugins → Browse**. Download `my-project-panel.zip` from the [public releases page](https://github.com/dfoerderreuther/my-project-obsidian-plugin/releases/latest), unzip it, and copy the `my-project-panel` folder into `<VAULT>/.obsidian/plugins/`. Enable both plugins in Community plugins and reload Obsidian. Terminal's integrated shell also needs Python on macOS.
+
+### Local development installation (`dev-install.sh`)
+
+Requires git and Node/npm. Clone `https://github.com/dfoerderreuther/my-project-obsidian-plugin.git`, enter the checkout, and run `npm ci`. Copy `.env.example` to `.env` and set `VAULT="/absolute/path/to/My Vault"`.
+
+The original personal installer is preserved locally as `dev-install.sh`. Both `.env` and `dev-install.sh` are ignored by Git, so a fresh clone has neither. To recreate the original installer in a fresh clone, retrieve it from the historical revision before the public installer replacement:
+
+```bash
+git show 872ffbb89400eee3048ca8aee8e86b7d81c30c69:install.sh > dev-install.sh
+```
+
+Then run `npm run install-plugin` (equivalent to `bash dev-install.sh`). This builds `main.js` and copies `main.js`, `manifest.json`, and `styles.css` into `<VAULT>/.obsidian/plugins/my-project-panel/`. Install and enable Terminal separately, then enable My Project Panel and reload Obsidian.
 
 ## Development
 
 ```bash
-npm run dev     # esbuild watch (unminified, inline sourcemap)
-npm run build   # production build (minified)
-npm test        # settings and ACP regression tests
-bash install.sh # build + copy into the vault from .env
+npm run dev            # esbuild watch (unminified, inline sourcemap)
+npm run build          # production build (minified)
+npm test               # regression tests, including the macOS installer
+npm run install-plugin # local dev-install.sh: build + copy to the vault from .env
+bash install.sh        # public macOS setup with interactive vault selection
 ```
 
 Source is split into small modules under `src/` (`model/`, `services/`, `ui/`, `util/`); `main.ts` is just the plugin entry point.
