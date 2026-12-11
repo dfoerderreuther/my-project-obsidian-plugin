@@ -405,9 +405,8 @@ main() {
   vault=$(cd "$vault" && pwd -P)
   [ -w "$vault" ] || fail "Vault is not writable: $vault"
   printf 'Community plugins execute code with your account permissions.\n'
-  if confirm "Add Terminal and My Project Panel to the enabled plugins in this vault?"; then
-    activate=yes
-  fi
+  prompt "Add Terminal and My Project Panel to the enabled plugins in this vault? [Y/n] "
+  case "$answer" in ""|y|Y|yes|YES) activate=yes ;; esac
   work=$(mktemp -d "${TMPDIR:-/tmp}/my-project-installer.XXXXXX")
   prepare_json
   stage_plugins

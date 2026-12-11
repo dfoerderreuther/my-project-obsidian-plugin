@@ -112,7 +112,7 @@ The installer reuses Obsidian from `/Applications`, `~/Applications`, or a Spotl
 
 Terminal's integrated shell requires **Python 3.9+**. A suitable existing Python is reused, excluding Apple's Xcode-installation stub. If Python is missing, the installer asks separately before installing the signed universal **Python 3.13.11** package from python.org, which requires an administrator password. Declining stops the installer with instructions. No pip packages are needed on macOS.
 
-The activation prompt defaults to **No**. Accepting adds both plugin IDs to `.obsidian/community-plugins.json` without duplicating entries on reruns or removing other IDs. Obsidian also keeps a device-local Restricted mode gate: when the vault opens, confirm that you trust it and choose **Turn on community plugins** if prompted. If Restricted mode remains on, use **Settings → Community plugins** to turn it off, then reload Obsidian.
+The activation prompt displays **[Y/n]** and defaults to **Yes** when you press Return. Enter **n** to decline. Accepting adds both plugin IDs to `.obsidian/community-plugins.json` without duplicating entries on reruns or removing other IDs. Obsidian also keeps a device-local Restricted mode gate: when the vault opens, confirm that you trust it and choose **Turn on community plugins** if prompted. If Restricted mode remains on, use **Settings → Community plugins** to turn it off, then reload Obsidian.
 
 Declining activation installs the files and leaves activation settings unchanged. To activate later, open **Settings → Community plugins**, turn off Restricted mode, and enable **Terminal** and **My Project Panel**. Reload if they are missing from the list.
 

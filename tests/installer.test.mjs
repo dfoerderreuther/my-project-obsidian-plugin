@@ -346,6 +346,53 @@ test("bash -c prompts use the TTY, reuse Obsidian, and open an existing vault wi
   assert.match(readFileSync(path.join(f.root, "open-args"), "utf8"), /My%20Vault%20with%20spaces/);
 });
 
+for (const answer of ["", "y", "Y", "yes", "YES", "n", "N", "unexpected"]) {
+  test(`activation answer ${JSON.stringify(answer)} uses the expected activation path`, macOnly, async (t) => {
+    const f = fixture(t);
+    f.seed();
+    const before = f.read(".obsidian/community-plugins.json");
+    const result = await interactive(f, [
+      ["Press Return once", ""], ["existing vault [1]", "1"],
+      ["Vault folder path", f.vault], ["enabled plugins in this vault? [Y/n]", answer],
+    ]);
+    assert.equal(result.status, 0, result.output);
+    assert.ok(result.output.includes("Add Terminal and My Project Panel to the enabled plugins in this vault? [Y/n]"));
+    assert.match(result.output, /Community plugins execute code with your account permissions/);
+    if (["", "y", "Y", "yes", "YES"].includes(answer)) {
+      assert.deepEqual(JSON.parse(f.read(".obsidian/community-plugins.json")), ["other-plugin", ...ids]);
+      assert.match(result.output, /Both plugins are in the enabled list/);
+    } else {
+      assert.equal(f.read(".obsidian/community-plugins.json"), before);
+      assert.match(result.output, /Activation settings were left unchanged/);
+      assert.match(result.output, /enable Terminal and My Project Panel/);
+    }
+  });
+}
+
+test("an unreadable activation answer remains an error", macOnly, (t) => {
+  const f = fixture(t);
+  f.seed();
+  const result = f.run(`
+exec 3<>/dev/null
+prompt "Add Terminal and My Project Panel to the enabled plugins in this vault? [Y/n] "
+install_plugins`);
+  assert.notEqual(result.status, 0, result.stderr);
+  assert.match(result.stderr, /No answer received/);
+  assert.equal(f.read(".obsidian/community-plugins.json"), '[ "other-plugin" ]\n');
+  assert.equal(f.read(".obsidian/plugins/terminal/main.js"), "old terminal\n");
+});
+
+test("other confirmation prompts still default to No", macOnly, (t) => {
+  const f = fixture(t);
+  const result = f.run(`
+prompt() { printf '%s\\n' "$1"; answer=""; }
+if confirm "Install Python?"; then
+  fail "Unexpected acceptance of an empty answer"
+fi`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Install Python\? \[y\/N\]/);
+});
+
 test("bash -c creates a new vault, installs an absent app, and respects declined activation", macOnly, async (t) => {
   const f = fixture(t);
   const newVault = path.join(f.root, "New Vault");
