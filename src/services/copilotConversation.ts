@@ -5,6 +5,7 @@ import { PluginSettings } from "../model/settings";
 import { CopilotChatSession } from "./copilotChat";
 import { CopilotMcpServer, listCopilotMcpServers } from "./copilotCatalog";
 import { questionFields } from "../util/copilotQuestions";
+import { listCopilotSessions } from "./copilotSessions";
 
 type MessagePart = Exclude<ThreadMessageLike["content"], string>[number];
 
@@ -77,6 +78,7 @@ export class CopilotConversation {
   }
 
   refreshSettings(): void { this.update({ enabled: this.settings.copilotChatEnabled }); }
+  listSessions(signal: AbortSignal) { return listCopilotSessions(this.settings.environmentVariables, signal); }
   open(): void { this.closed = false; }
 
   getState(): Record<string, unknown> {

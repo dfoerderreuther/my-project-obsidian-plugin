@@ -47,6 +47,8 @@ These settings are stored in plain text in `.obsidian/plugins/my-project-panel/d
 
 ### Native Copilot chat
 
+The **Sessions** tab shows all local Copilot CLI sessions across project folders in the selected `COPILOT_HOME` (default `~/.copilot`). It reads local session metadata and recent event history without resuming or controlling sessions. Each entry shows its name, project folder, recent activity and available recorded status; missing data is marked **Unavailable**. Recorded turn/session events do not establish whether a process is currently running. The list refreshes every 10 seconds while visible, with a **Refresh sessions** button for immediate updates. Retrieval errors remain visible, and switching back to **Chat** preserves the conversation and draft. Remote sessions and other Copilot homes are excluded.
+
 Click **Copilot** in a project panel to open or focus its chat tab in the lower panel alongside terminal tabs. If no assistant tabs are open, the plugin creates a split below the notes. Each project has a separate conversation. Send with Enter, use Shift+Enter for a new line, and click **Stop** to cancel a turn. Tool activity appears in expandable cards. Permission requests show the choices supplied by Copilot and wait for your decision.
 
 Copilot's structured questions appear as forms with selectable options, multi-select choices, or typed answers. Use **Submit answer**, **Decline**, or **Cancel question** to respond. **Stop**, switching projects, and closing the tab cancel pending questions. Start **New chat** after updating to enable forms on a fresh session; connections to an already-open session must agree on form support. Plain-text questions still accept a typed reply. URL-based question flows are not supported.

@@ -33,6 +33,11 @@ async function createView(server, overrides = {}, sessionId, catalog, hasHistory
   let spawned = false;
   const { CopilotChatView } = await load("src/ui/CopilotChatView.ts", {
     obsidian: {
+      parseYaml: JSON.parse,
+      setIcon(element, name) {
+        element.dataset.icon = name;
+        element.innerHTML = '<svg aria-hidden="true"></svg>';
+      },
       Component,
       TFile,
       ItemView: class {
@@ -45,7 +50,11 @@ async function createView(server, overrides = {}, sessionId, catalog, hasHistory
       },
       MarkdownRenderer: { async render(app, text, el) { el.textContent = text; } },
     },
-    fs: { promises: { readdir: context.readdir ?? (async () => []) } },
+    fs: { promises: {
+      readdir: context.readdir ?? (async () => []),
+      readFile: context.readFile,
+      open: context.openFile,
+    } },
     child_process: {
       spawn: () => {
         if (!spawned) { spawned = true; return child; }
@@ -54,12 +63,30 @@ async function createView(server, overrides = {}, sessionId, catalog, hasHistory
         return next;
       },
       execFile: (shell, args, options, callback) => {
+        if (args[2].includes("MPP_SESSION_HOME")) {
+          if (context.sessionHome) return context.sessionHome(callback);
+          queueMicrotask(() => callback(null, "\nMPP_SESSION_HOME=/local/copilot\n"));
+          return;
+        }
         catalogCalls.push({ shell, args, options });
         if (catalog) return catalog(shell, args, options, callback);
         queueMicrotask(() => callback(null, JSON.stringify({ mcpServers: {} })));
       },
     },
-  }, { window: dom.window, document: dom.window.document });
+  }, {
+    window: dom.window, document: dom.window.document,
+    ...(context.timers ? {
+      setTimeout: (callback, delay) => {
+        if (delay !== 10000) return setTimeout(callback, delay);
+        context.timers.push(callback);
+        return callback;
+      },
+      clearTimeout: timer => {
+        if (typeof timer === "function") context.timers.splice(context.timers.indexOf(timer), 1);
+        else clearTimeout(timer);
+      },
+    } : {}),
+  });
   const config = { ...settings, ...overrides };
   const selectedProject = context.project ?? project;
   const file = Object.assign(new TFile(), selectedProject.file, { parent: { path: selectedProject.vaultRelDir } });
@@ -126,6 +153,145 @@ async function key(input, value) {
     input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
   });
 }
+
+test("Sessions tab lists other projects without controlling sessions and preserves the chat draft", async (t) => {
+  let metadataReads = 0;
+  const result = await createView(agent(), {}, undefined, undefined, false, {
+    readdir: async () => [fileEntry("other-session", true)],
+    readFile: async () => JSON.stringify({ name: `Other session ${++metadataReads}`, cwd: "/other project" }),
+    openFile: async () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); },
+  });
+  cleanupView(t, result);
+  const { view, child } = result;
+  await type(view, "Keep my draft");
+  await act(async () => button(view, "Sessions").click());
+  assert.match(view.contentEl.textContent, /Other session 1/);
+  const cells = view.contentEl.querySelectorAll("tbody td");
+  assert.equal(cells[1].textContent, "/other project");
+  assert.equal(cells[2].textContent, "Unavailable");
+  assert.equal(cells[0].textContent, "Unavailable");
+  assert.equal(child.stdin.readableLength, 0);
+  assert.equal(view.contentEl.querySelector('[aria-label="Chat"]').hidden, true);
+  await act(async () => button(view, "Refresh sessions").click());
+  assert.match(view.contentEl.textContent, /Other session 2/);
+  assert.equal(view.contentEl.querySelectorAll(".mpp-sessions button").length, 1);
+  await act(async () => button(view, "Chat").click());
+  assert.equal(view.contentEl.querySelector("textarea").value, "Keep my draft");
+  assert.equal(button(view, "New chat"), undefined);
+});
+
+test("Chat and Sessions tabs sit beside the project title inside the header divider", async (t) => {
+  const result = await createView(agent());
+  cleanupView(t, result);
+  const header = result.view.contentEl.querySelector(".mpp-chat-header");
+  const tabs = header.querySelector('[role="tablist"]');
+  assert.ok(tabs);
+  assert.equal(tabs.previousElementSibling.querySelector(".mpp-chat-project").textContent, "Example");
+  assert.equal(tabs.nextElementSibling, null);
+  assert.equal(result.view.contentEl.querySelectorAll('[role="tablist"]').length, 1);
+  const chat = tabs.querySelector('[role="tab"][aria-selected="true"]');
+  assert.equal(chat.textContent, "Chat");
+  await act(async () => button(result.view, "Sessions").click());
+  assert.equal(button(result.view, "New chat"), undefined);
+  assert.equal(header.children.length, 2);
+  assert.equal(tabs.querySelector('[aria-selected="true"]').textContent, "Sessions");
+  await act(async () => chat.click());
+  assert.equal(chat.getAttribute("aria-selected"), "true");
+  assert.equal(button(result.view, "New chat"), undefined);
+});
+
+test("Sessions table exposes full previews and accessible historical status icons without actions", async (t) => {
+  const result = await createView(agent());
+  cleanupView(t, result);
+  const statuses = [
+    "Last recorded: turn started", "Last recorded: turn ended",
+    "Last recorded: session started", "Last recorded: session shut down",
+    null, "Unexpected recorded event",
+  ];
+  const longName = "Session name ".repeat(40);
+  const longPath = "/project with spaces/".repeat(20);
+  const longActivity = "Copilot: Long activity preview ".repeat(20);
+  let fail = false;
+  result.view.conversation.listSessions = async () => {
+    if (fail) throw new Error("Session retrieval failed");
+    return statuses.map((status, i) => ({
+      id: `session-${i}`, name: i === 0 ? longName : `Session ${i}`,
+      cwd: longPath, modifiedAt: "2026-12-14T13:00:00Z", activity: longActivity,
+      status, error: i === 1 ? "Could not read session metadata." : null,
+    }));
+  };
+  await act(async () => button(result.view, "Sessions").click());
+  const table = result.view.contentEl.querySelector("table");
+  assert.deepEqual([...table.querySelectorAll("thead th")].map(cell => cell.textContent),
+    ["Session", "Status", "Project folder", "Recent activity", "Updated"]);
+  assert.equal(table.querySelectorAll('thead th[scope="col"]').length, 5);
+  assert.equal(table.querySelectorAll('tbody th[scope="row"]').length, 6);
+  assert.equal(table.querySelector("tbody th .mpp-session-preview").title, longName);
+  assert.equal(table.querySelector(".mpp-session-path .mpp-session-preview").title, longPath);
+  assert.equal(table.querySelector("tbody td:nth-child(4) .mpp-session-preview").title, longActivity);
+  const icons = [...table.querySelectorAll(".mpp-session-status-icon")];
+  assert.deepEqual(icons.map(icon => icon.classList.contains("mpp-session-turn-started")), [true, false, false, false, false, false]);
+  assert.deepEqual(icons.map(icon => icon.dataset.icon), ["clock", "circle-check", "log-in", "log-out", "circle-help", "circle-help"]);
+  for (const icon of icons) assert.equal(icon.getAttribute("aria-hidden"), "true");
+  const labels = [...table.querySelectorAll(".mpp-session-status")];
+  for (const label of labels) assert.equal(label.getAttribute("role"), "img");
+  assert.equal(labels[0].getAttribute("aria-label"), "Last recorded: turn started");
+  assert.equal(labels[0].textContent, "Turn started");
+  assert.equal(labels[4].textContent, "Unavailable");
+  assert.equal(labels[5].textContent, "Unrecognized");
+  assert.equal(labels[5].getAttribute("aria-label"), "Unrecognized recorded status: Unexpected recorded event");
+  assert.match(result.view.contentEl.textContent, /not live process state/);
+  assert.match(table.textContent, /Could not read session metadata/);
+  assert.equal(table.querySelectorAll("button, a").length, 0);
+  const scroll = table.parentElement;
+  assert.equal(scroll.tabIndex, 0);
+  assert.equal(scroll.getAttribute("role"), "region");
+  statuses[0] = "Last recorded: turn ended";
+  await act(async () => button(result.view, "Refresh sessions").click());
+  assert.equal(table.querySelectorAll(".mpp-session-turn-started").length, 0);
+  assert.equal(table.querySelector(".mpp-session-status").textContent, "Turn ended");
+  assert.equal(table.querySelector(".mpp-session-status").getAttribute("aria-label"), "Last recorded: turn ended");
+  fail = true;
+  await act(async () => button(result.view, "Refresh sessions").click());
+  assert.match(result.view.contentEl.textContent, /Could not retrieve local sessions.*Showing the last retrieved snapshot/);
+  assert.equal(table.querySelectorAll("tbody tr").length, 6);
+  await act(async () => button(result.view, "Chat").click());
+  assert.equal(result.view.contentEl.querySelector('[aria-label="Chat"]').hidden, false);
+});
+
+test("Sessions empty and error states leave chat usable", async (t) => {
+  let fail = false;
+  const result = await createView(agent(), {}, undefined, undefined, false, {
+    sessionHome: callback => queueMicrotask(() => callback(fail ? new Error("denied") : null, "\nMPP_SESSION_HOME=/local/copilot\n")),
+  });
+  cleanupView(t, result);
+  await act(async () => button(result.view, "Sessions").click());
+  assert.match(result.view.contentEl.textContent, /No local Copilot sessions found/);
+  fail = true;
+  await act(async () => button(result.view, "Refresh sessions").click());
+  assert.match(result.view.contentEl.textContent, /Could not locate local Copilot sessions/);
+  await act(async () => button(result.view, "Chat").click());
+  await type(result.view, "Chat still works");
+  assert.equal(result.view.contentEl.querySelector("textarea").value, "Chat still works");
+});
+
+test("Sessions refreshes while visible and cleans up when returning to chat", async (t) => {
+  const timers = [];
+  let reads = 0;
+  const result = await createView(agent(), {}, undefined, undefined, false, {
+    timers,
+    readdir: async () => [fileEntry("session", true)],
+    readFile: async () => JSON.stringify({ name: `Snapshot ${++reads}` }),
+    openFile: async () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); },
+  });
+  cleanupView(t, result);
+  await act(async () => button(result.view, "Sessions").click());
+  assert.match(result.view.contentEl.textContent, /Snapshot 1/);
+  await act(async () => timers.shift()());
+  assert.match(result.view.contentEl.textContent, /Snapshot 2/);
+  await act(async () => button(result.view, "Chat").click());
+  assert.equal(timers.length, 0);
+});
 
 test("assistant-ui sends composer messages, shows tool approvals, and avoids duplicate echoed prompts", async (t) => {
   const prompts = [];
@@ -214,7 +380,7 @@ test("disabling native chat disables assistant-ui without changing the CLI setti
   assert.equal(view.contentEl.querySelector("textarea").disabled, false);
 });
 
-test("assistant-ui restores ACP history and starts a fresh conversation with New chat", async (t) => {
+test("assistant-ui restores ACP history and preserves internal conversation reset", async (t) => {
   const server = agent().onRequest("session/load", async ({ params, client }) => {
     assert.equal(params.sessionId, "saved-session");
     for (const [sessionUpdate, text] of [
@@ -239,7 +405,7 @@ test("assistant-ui restores ACP history and starts a fresh conversation with New
   assert.deepEqual(Array.from(view.conversation.getSnapshot().messages, (message) => message.content[0].text),
     ["Earlier prompt", "Earlier reply", "Next prompt", "Next reply"]);
   assert.equal(view.contentEl.querySelectorAll(".mpp-chat-user").length, 2);
-  await act(async () => { button(view, "New chat").click(); });
+  await act(async () => { view.conversation.reset(); });
   assert.equal(view.conversation.getSnapshot().messages.length, 0);
   assert.equal(view.getState().sessionId, undefined);
   assert.equal(view.getState().hasHistory, false);
@@ -396,7 +562,7 @@ test("model selection applies confirmed session values, preserves the draft, and
     await changing;
   });
   assert.equal(button(view, "Send").disabled, true);
-  assert.equal(button(view, "New chat").disabled, true);
+  assert.equal(button(view, "New chat"), undefined);
   await act(async () => { await view.conversation.send("Do not send during model change"); });
   assert.equal(prompts.length, 0);
   await act(async () => { release(); await waitFor(view.conversation, (state) => !state.configuring); });
@@ -479,7 +645,7 @@ test("an unavailable restored session clears partial history and saves a fresh w
   assert.equal(loads, 1);
   assert.equal(created, 1);
   assert.equal(view.conversation.getSnapshot().messages.length, 1);
-  await act(async () => { button(view, "New chat").click(); });
+  await act(async () => { view.conversation.reset(); });
   assert.equal(view.conversation.getSnapshot().notice, null);
 });
 
@@ -568,7 +734,7 @@ for (const hasHistory of [false, true]) {
   });
 }
 
-test("workspace restoration preserves known history until New chat clears it", async (t) => {
+test("workspace restoration preserves known history until internal reset clears it", async (t) => {
   const server = agent().onRequest("session/load", () => ({}));
   const fixture = await createView(server, {}, undefined, undefined, false, {
     state: { projectPath: project.file.path, sessionId: "saved-session", hasHistory: true },
@@ -579,7 +745,7 @@ test("workspace restoration preserves known history until New chat clears it", a
   await act(async () => { await view.conversation.prepare(); });
   assert.equal(view.getState().sessionId, "saved-session");
   assert.equal(savedStates.at(-1).hasHistory, true);
-  await act(async () => { button(view, "New chat").click(); });
+  await act(async () => { view.conversation.reset(); });
   assert.equal(view.getState().hasHistory, false);
   assert.equal(savedStates.at(-1).hasHistory, false);
 });

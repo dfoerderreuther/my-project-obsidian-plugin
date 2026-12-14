@@ -1,4 +1,4 @@
-import { createContext, useContext, useDeferredValue, useEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useContext, useDeferredValue, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ActionBarPrimitive, AssistantRuntimeProvider, MessagePrimitive,
   ThreadPrimitive, useExternalStoreRuntime,
@@ -9,6 +9,7 @@ import { CopilotConversation, ConversationState } from "../services/copilotConve
 import { CopilotComposer } from "./CopilotComposer";
 import { CopilotWelcome } from "./CopilotWelcome";
 import { CopilotQuestion } from "./CopilotQuestion";
+import { CopilotSessions } from "./CopilotSessions";
 
 const ChatContext = createContext<{ app: App; state: ConversationState }>(null!);
 const convertMessage = (message: ThreadMessageLike) => message;
@@ -72,6 +73,7 @@ function AssistantMessage() {
 }
 
 export function CopilotChat({ conversation, app }: { conversation: CopilotConversation; app: App }) {
+  const [tab, setTab] = useState<"chat" | "sessions">("chat");
   const state = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
   const runtime = useExternalStoreRuntime({
     messages: state.messages,
@@ -85,17 +87,23 @@ export function CopilotChat({ conversation, app }: { conversation: CopilotConver
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root className="mpp-chat-thread">
         <header className="mpp-chat-header">
-          <div><h2>Copilot</h2><div className="mpp-chat-project">{state.project?.frontmatter.title ?? "Choose a project from My Project Panel"}</div></div>
-          <button className="mpp-chat-reset" disabled={state.running || state.configuring || !state.project} onClick={() => conversation.reset()}>New chat</button>
+          <div><h2>Copilot</h2><div className="mpp-chat-project" title={state.project?.frontmatter.title ?? "Choose a project from My Project Panel"}>{state.project?.frontmatter.title ?? "Choose a project from My Project Panel"}</div></div>
+          <div role="tablist" aria-label="Copilot views" className="mpp-chat-tabs">
+            <button role="tab" aria-selected={tab === "chat"} onClick={() => setTab("chat")}>Chat</button>
+            <button role="tab" aria-selected={tab === "sessions"} onClick={() => setTab("sessions")}>Sessions</button>
+          </div>
         </header>
-        <ThreadPrimitive.Viewport className="mpp-chat-messages">
-          {state.notice && <div className="mpp-chat-notice" role="status">{state.notice}</div>}
-          {!state.messages.length && <CopilotWelcome project={state.project} />}
-          <ThreadPrimitive.Messages>{({ message }) => message.role === "user" ? <UserMessage /> : <AssistantMessage />}</ThreadPrimitive.Messages>
-          {state.questions.map((question) => <CopilotQuestion key={question.id} question={question} />)}
-          <ThreadPrimitive.ScrollToBottom className="mpp-chat-latest" aria-label="Scroll to latest message">Latest</ThreadPrimitive.ScrollToBottom>
-        </ThreadPrimitive.Viewport>
-        <CopilotComposer conversation={conversation} state={state} />
+        {tab === "sessions" && <CopilotSessions conversation={conversation} />}
+        <div role="tabpanel" aria-label="Chat" hidden={tab !== "chat"} className="mpp-chat-panel">
+          <ThreadPrimitive.Viewport className="mpp-chat-messages">
+            {state.notice && <div className="mpp-chat-notice" role="status">{state.notice}</div>}
+            {!state.messages.length && <CopilotWelcome project={state.project} />}
+            <ThreadPrimitive.Messages>{({ message }) => message.role === "user" ? <UserMessage /> : <AssistantMessage />}</ThreadPrimitive.Messages>
+            {state.questions.map((question) => <CopilotQuestion key={question.id} question={question} />)}
+            <ThreadPrimitive.ScrollToBottom className="mpp-chat-latest" aria-label="Scroll to latest message">Latest</ThreadPrimitive.ScrollToBottom>
+          </ThreadPrimitive.Viewport>
+          <CopilotComposer conversation={conversation} state={state} />
+        </div>
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   </ChatContext.Provider>;
