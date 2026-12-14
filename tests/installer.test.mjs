@@ -10,7 +10,7 @@ const functions = source.replace(/\nmain "\$@"\s*$/, "\n");
 const macOnly = { skip: process.platform !== "darwin" };
 const ids = ["terminal", "my-project-panel"];
 
-function fixture(t) {
+function fixture(t, panelVersion = "1.1.0") {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "panel-installer-test-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const vault = path.join(root, "My Vault with spaces");
@@ -27,13 +27,21 @@ function fixture(t) {
     const dir = path.join(fixtures, id);
     mkdirSync(dir);
     writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({
-      id, name: id, minAppVersion: "1.4.11", version: id === "terminal" ? "3.30.1" : "1.0.0",
+      id, name: id, minAppVersion: "1.4.11", version: id === "terminal" ? "3.30.1" : panelVersion,
     }));
     writeFileSync(path.join(dir, "main.js"), "module.exports = class Plugin {};\n");
     writeFileSync(path.join(dir, "styles.css"), ".plugin { color: inherit; }\n");
   }
   const zip = spawnSync("/usr/bin/zip", ["-qr", "panel.zip", "my-project-panel"], { cwd: fixtures });
   assert.equal(zip.status, 0, zip.stderr?.toString());
+  const release = (tag) => ({
+    tag_name: tag, draft: false, prerelease: false,
+    assets: [{
+      name: "my-project-panel.zip", state: "uploaded",
+      browser_download_url: `https://github.com/dfoerderreuther/my-project-obsidian-plugin/releases/download/${tag}/my-project-panel.zip`,
+    }],
+  });
+  writeFileSync(path.join(fixtures, "release.json"), JSON.stringify(release(`v${panelVersion}`)));
   const mock = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
   mock("curl", `
 url="" destination=""
@@ -44,8 +52,15 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+printf '%s\\n' "$url" >> "$TEST_ROOT/download-urls"
 if [ -n "\${FAIL_DOWNLOAD:-}" ] && [[ "$url" == *"$FAIL_DOWNLOAD"* ]]; then exit 22; fi
 case "$url" in
+  https://api.github.com/repos/dfoerderreuther/my-project-obsidian-plugin/releases/latest)
+    cp "$FIXTURES/release.json" "$destination"
+    if [ -f "$FIXTURES/release-next.json" ]; then
+      mv "$FIXTURES/release-next.json" "$FIXTURES/release.json"
+    fi
+    ;;
   */my-project-panel.zip) cp "$FIXTURES/panel.zip" "$destination" ;;
   */3.30.1/*) cp "$FIXTURES/terminal/\${url##*/}" "$destination" ;;
   */Obsidian-1.15.1.dmg) printf dmg > "$destination" ;;
@@ -75,7 +90,12 @@ python="/example/Python 3/bin/python3"
 activate=yes
 `;
   return {
-    root, vault, fixtures, env,
+    root, vault, fixtures, env, release,
+    repack() {
+      rmSync(path.join(fixtures, "panel.zip"));
+      const result = spawnSync("/usr/bin/zip", ["-qr", "panel.zip", "my-project-panel"], { cwd: fixtures });
+      assert.equal(result.status, 0, result.stderr?.toString());
+    },
     run(body, extraEnv = {}) {
       return spawnSync("/bin/bash", ["-c", prelude + body], {
         env: { ...env, ...extraEnv }, encoding: "utf8", timeout: 30000,
@@ -183,6 +203,81 @@ test("download and manifest failures do not replace installed plugins", macOnly,
   assert.match(invalid.stderr, /Unexpected plugin manifest/);
   for (const id of ids) assert.equal(f.read(`.obsidian/plugins/${id}/main.js`), `old ${id}\n`);
 });
+
+for (const version of ["1.1.0", "1.2.0"]) {
+  test(`latest stable ${version} is resolved once, installed, and reported`, macOnly, async (t) => {
+    const f = fixture(t, version);
+    writeFileSync(path.join(f.fixtures, "release-next.json"), JSON.stringify(f.release("v9.0.0")));
+    const result = await interactive(f, [
+      ["Press Return once", ""], ["existing vault [1]", "1"],
+      ["Vault folder path", f.vault], ["enabled plugins in this vault? [Y/n]", "y"],
+    ]);
+    assert.equal(result.status, 0, result.output);
+    assert.ok(result.output.includes(`Installed Terminal 3.30.1 and My Project Panel ${version} in `));
+    assert.equal(JSON.parse(f.read(".obsidian/plugins/my-project-panel/manifest.json")).version, version);
+    const urls = readFileSync(path.join(f.root, "download-urls"), "utf8").trim().split("\n");
+    assert.equal(urls.filter(url => url.endsWith("/releases/latest")).length, 1);
+    assert.ok(urls.includes(`https://github.com/dfoerderreuther/my-project-obsidian-plugin/releases/download/v${version}/my-project-panel.zip`));
+    assert.ok(!urls.some(url => url.includes("v9.0.0")));
+  });
+}
+
+test("a later invocation discovers the current release again", macOnly, (t) => {
+  const f = fixture(t);
+  assert.equal(f.run("stage_plugins").status, 0);
+  writeFileSync(path.join(f.fixtures, "release.json"), JSON.stringify(f.release("v1.2.0")));
+  const result = f.run("stage_plugins");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unexpected plugin manifest/);
+  const urls = readFileSync(path.join(f.root, "download-urls"), "utf8");
+  assert.equal(urls.split("\n").filter(url => url.endsWith("/releases/latest")).length, 2);
+  assert.match(urls, /download\/v1\.2\.0\/my-project-panel\.zip/);
+});
+
+for (const problem of ["version mismatch", "wrong plugin ID", "missing runtime file"]) {
+  test(`selected panel release rejects ${problem} and preserves installed files`, macOnly, (t) => {
+    const f = fixture(t);
+    f.seed();
+    const manifestPath = path.join(f.fixtures, "my-project-panel/manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (problem === "version mismatch") manifest.version = "1.0.0";
+    if (problem === "wrong plugin ID") manifest.id = "wrong";
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    if (problem === "missing runtime file") rmSync(path.join(f.fixtures, "my-project-panel/main.js"));
+    f.repack();
+    const result = f.run("stage_plugins\ninstall_plugins");
+    assert.notEqual(result.status, 0);
+    if (problem !== "missing runtime file") assert.match(result.stderr, /Unexpected plugin manifest/);
+    for (const id of ids) assert.equal(f.read(`.obsidian/plugins/${id}/main.js`), `old ${id}\n`);
+    assert.equal(f.read(".obsidian/community-plugins.json"), '[ "other-plugin" ]\n');
+    assert.doesNotMatch(result.stdout, /Installed Terminal/);
+  });
+}
+
+for (const problem of ["discovery failure", "missing asset", "draft", "prerelease", "asset download failure"]) {
+  test(`latest-release ${problem} fails without fallback or replacement`, macOnly, (t) => {
+    const f = fixture(t);
+    f.seed();
+    const release = f.release("v1.1.0");
+    if (problem === "missing asset") release.assets = [];
+    if (problem === "draft") release.draft = true;
+    if (problem === "prerelease") release.prerelease = true;
+    writeFileSync(path.join(f.fixtures, "release.json"), JSON.stringify(release));
+    const result = f.run("stage_plugins\ninstall_plugins", {
+      FAIL_DOWNLOAD: problem === "discovery failure" ? "/releases/latest" :
+        problem === "asset download failure" ? "/my-project-panel.zip" : "",
+    });
+    assert.notEqual(result.status, 0);
+    if (problem === "discovery failure") assert.match(result.stderr, /Cannot discover.*HTTP 403\/429/);
+    if (problem === "missing asset") assert.match(result.stderr, /no uploaded my-project-panel.zip asset/);
+    if (problem === "draft" || problem === "prerelease") assert.match(result.stderr, /not a valid published stable version/);
+    if (problem === "asset download failure") assert.match(result.stderr, /Download failed/);
+    for (const id of ids) assert.equal(f.read(`.obsidian/plugins/${id}/main.js`), `old ${id}\n`);
+    assert.equal(f.read(".obsidian/community-plugins.json"), '[ "other-plugin" ]\n');
+    assert.doesNotMatch(readFileSync(path.join(f.root, "download-urls"), "utf8"), /v1\.0\.0/);
+    assert.doesNotMatch(result.stdout, /Installed Terminal/);
+  });
+}
 
 test("late replacement failure rolls both plugin directories back", macOnly, (t) => {
   const f = fixture(t);

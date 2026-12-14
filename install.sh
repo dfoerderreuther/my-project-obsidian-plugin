@@ -16,6 +16,7 @@ registry_stage=""
 registry_lock=""
 registry_changed=no
 registry_original=no
+panel_version=""
 
 fail() {
   printf 'Error: %s\n' "$*" >&2
@@ -115,6 +116,22 @@ function object(value) {
 }
 function run(args) {
   switch (args[0]) {
+    case "panel-release":
+      var release = object(readJSON(args[1]));
+      if (release.draft !== false || release.prerelease !== false ||
+          typeof release.tag_name !== "string" ||
+          !/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(release.tag_name)) {
+        throw new Error("Latest My Project Panel release is not a valid published stable version");
+      }
+      var assetURL = "https://github.com/dfoerderreuther/my-project-obsidian-plugin/releases/download/" +
+        release.tag_name + "/my-project-panel.zip";
+      if (!Array.isArray(release.assets) || !release.assets.some(function(asset) {
+        return asset && asset.name === "my-project-panel.zip" &&
+          asset.state === "uploaded" && asset.browser_download_url === assetURL;
+      })) {
+        throw new Error("Latest My Project Panel release has no uploaded my-project-panel.zip asset. Ask the maintainer to repair the release and retry");
+      }
+      return release.tag_name;
     case "manifest":
       var manifest = object(readJSON(args[1]));
       if (manifest.id !== args[2] || manifest.version !== args[3] ||
@@ -252,19 +269,30 @@ prepare_python() {
 }
 
 stage_plugins() {
-  local id file
+  local id file panel_tag
+  printf 'Checking the latest published stable My Project Panel release...\n'
+  if ! curl --disable --fail --location --show-error --silent --retry 2 \
+    --connect-timeout 30 --max-time 120 --proto '=https' --proto-redir '=https' \
+    --header 'Cache-Control: no-cache' \
+    "https://api.github.com/repos/dfoerderreuther/my-project-obsidian-plugin/releases/latest" \
+    -o "$work/panel-release.json"; then
+    fail "Cannot discover the latest My Project Panel release. Check your connection; for GitHub HTTP 403/429 rate limits, wait and retry. No older release will be installed."
+  fi
+  panel_tag=$(json panel-release "$work/panel-release.json")
+  panel_version=${panel_tag#v}
   mkdir -p "$work/downloads/terminal" "$work/downloads/my-project-panel"
   for file in main.js manifest.json styles.css; do
     download "https://github.com/polyipseity/obsidian-terminal/releases/download/3.30.1/$file" "$work/downloads/terminal/$file"
   done
-  download "https://github.com/dfoerderreuther/my-project-obsidian-plugin/releases/download/v1.0.0/my-project-panel.zip" "$work/panel.zip"
+  download "https://github.com/dfoerderreuther/my-project-obsidian-plugin/releases/download/$panel_tag/my-project-panel.zip" "$work/panel.zip"
   unzip -tq "$work/panel.zip"
   # Extract only the expected files to fixed paths, ignoring archive path metadata.
   for file in main.js manifest.json styles.css; do
-    unzip -p "$work/panel.zip" "my-project-panel/$file" > "$work/downloads/my-project-panel/$file"
+    unzip -p "$work/panel.zip" "my-project-panel/$file" > "$work/downloads/my-project-panel/$file" ||
+      fail "Missing or unreadable My Project Panel runtime file in release $panel_tag: $file"
   done
   json manifest "$work/downloads/terminal/manifest.json" terminal 3.30.1
-  json manifest "$work/downloads/my-project-panel/manifest.json" my-project-panel 1.0.0
+  json manifest "$work/downloads/my-project-panel/manifest.json" my-project-panel "$panel_version"
   for id in terminal my-project-panel; do
     for file in main.js manifest.json styles.css; do
       [ -f "$work/downloads/$id/$file" ] && [ ! -L "$work/downloads/$id/$file" ] &&
@@ -423,7 +451,7 @@ main() {
   install_plugins
   uri=$(json uri "$vault")
   open -a "$app" "$uri" || fail "Files are installed, but Obsidian could not open the vault. Open it manually: $vault"
-  printf '\nInstalled Terminal 3.30.1 and My Project Panel 1.0.0 in %s\n' "$vault"
+  printf '\nInstalled Terminal 3.30.1 and My Project Panel %s in %s\n' "$panel_version" "$vault"
   if [ "$activate" = yes ]; then
     printf 'Both plugins are in the enabled list. In Obsidian, trust this vault and turn on community plugins if prompted.\n'
     printf 'If Restricted mode is on, open Settings > Community plugins > Turn on community plugins. Reload Obsidian afterward.\n'
